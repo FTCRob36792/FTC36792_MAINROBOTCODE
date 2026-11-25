@@ -693,6 +693,7 @@ public class FtcRobotControllerActivity extends Activity
 
     AnnotatedHooksClassFilter.getInstance().callWebHandlerRegistrarMethods(this,
         service.getWebServer().getWebHandlerManager());
+
   }
 
   private void updateUIAndRequestRobotSetup() {
@@ -739,6 +740,7 @@ public class FtcRobotControllerActivity extends Activity
     AndroidBoard.showErrorIfUnknownControlHub();
 
     AnnotatedHooksClassFilter.getInstance().callOnCreateEventLoopMethods(this, eventLoop);
+
   }
 
   protected OpModeRegister createOpModeRegister() {
