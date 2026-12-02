@@ -29,7 +29,7 @@ import java.util.Locale;
  *  - Left stick: field-centric mecanum forward/back and strafe
  *  - Right stick X: robot rotation
  *  - Driver stick input has absolute drivetrain priority and never mixes with hold corrections
- *  - Pinpoint X/Y and heading hold engage only when all driver drive-stick axes are neutral
+ *  - With all drive sticks neutral the robot brakes, then holds its stopped Pinpoint X/Y position and heading
  *  - Each loop selects one DriveCommand and writes the drivetrain exactly once
  *  - Position hold is bypassed while AprilTag alignment is active
  *  - Cross (A): yaw-align to the closest OUTER tag of the locked alliance; press again to cancel
@@ -51,18 +51,23 @@ import java.util.Locale;
  *  - If the tag comes back while R2 is still held, the shooter spins back up automatically.
  *  - Releasing R2 clears the remembered velocity, so a new press never reuses a stale range.
  * ---------------------------------------------------------------------------------------
- * POSITION HOLD TUNING GUIDE (all values live in Config section 2B, editable in FTC Dashboard)
+ * POSITION + HEADING HOLD (all values live in Config section 2B, editable in FTC Dashboard)
+ *  How it works: sticks neutral -> motors brake -> once the robot has stopped, its Pinpoint X/Y/heading become
+ *  the target -> if it is pushed, a PD controller drives it back. Any stick input releases it instantly.
  *  1. Use the Pedro Pathing Pinpoint tuner X/Y pod offsets in inches (section 6). Wrong offsets make a rotation
- *     look like translation, which is the classic "runs away when pushed hard" cause.
- *  2. Leave HOLD_HEADING_ENABLED = true so a push cannot spin the robot.
- *  3. Open Dashboard graph: hold_err_in, hold_speed_ips, hold_heading_err_deg.
+ *     look like translation.
+ *  2. Check directions first, with the robot on blocks. Set HOLD_POSITION_ENABLED = false, turn the robot by hand
+ *     and release: if the wheels push it FURTHER away, flip HOLD_HEADING_REVERSE. Then set HOLD_POSITION_ENABLED
+ *     = true and HOLD_HEADING_ENABLED = false, push it forward / sideways by hand and release: if it is pushed
+ *     further away, flip HOLD_REVERSE_FORWARD / HOLD_REVERSE_STRAFE.
+ *  3. Tune heading first (KP, then KD), then position. Graph hold_err_in, hold_speed_ips, hold_heading_err_deg.
  *  4. Push the robot, release, and watch it settle:
- *       - Overshoots / bounces  -> raise HOLD_VELOCITY_KD slightly, or lower KP / MAX_POWER
- *       - Too soft / sags       -> raise HOLD_POSITION_KP or HOLD_MAX_POWER gradually
- *       - Chatters at rest      -> raise HOLD_POSITION_TOLERANCE_IN or lower HOLD_MIN_POWER
+ *       - Overshoots / bounces  -> raise the matching KD, or lower KP / MAX_POWER
+ *       - Too soft / sags       -> raise KP or MAX_POWER gradually
+ *       - Chatters at rest      -> raise the matching tolerance or lower MIN_POWER / MIN_TURN
  *       - Overall response      -> adjust HOLD_AGGRESSION in small steps
- *  5. HOLD_RUNAWAY_GUARD_ENABLED limits the error vector to HOLD_MAX_ERROR_IN; it does NOT
- *     recapture a new target. Confirm axis directions and pod offsets before raising power.
+ *  5. If the robot is shoved farther than HOLD_GIVE_UP_DISTANCE_IN it stops fighting and holds the new spot
+ *     (telemetry counts these). Frequent give-ups usually mean a pod is lifting or the offsets are wrong.
  * ---------------------------------------------------------------------------------------
  */
 
@@ -164,37 +169,48 @@ public class robertadev extends LinearOpMode {
         public static double TRIGGER_THRESHOLD = 0.1;         // Trigger threshold to activate intake / shooter
 
         // =====================================================================
-        // 2B. POSITION HOLD (ODOMETRY TRANSLATION BRAKE) - TUNE THESE FIRST
+        // 2B. POSITION + HEADING HOLD (PINPOINT ODOMETRY) - TUNE THESE FIRST
         // =====================================================================
-        // Captures Pinpoint X/Y and heading only after all three drive-stick axes are neutral.
-        // Any drive-stick input suspends every hold correction.
+        // With all drive sticks neutral the robot brakes, waits until it has stopped, then latches its
+        // Pinpoint X/Y/heading as the target and drives back to it whenever it is pushed.
+        // Any drive-stick input releases the hold instantly. Tune HEADING first, then POSITION.
 
         // ---------- Master switches ----------
-        public static boolean TRANSLATION_HOLD_ENABLED = false;   // Master on/off for position hold
-        public static boolean HOLD_HEADING_ENABLED = false;       // Also hold heading while hold is active so pushes can't spin the robot
-        public static boolean HOLD_RUNAWAY_GUARD_ENABLED = false; // Clamp error magnitude to HOLD_MAX_ERROR_IN
+        public static boolean HOLD_ENABLED = true;               // Master on/off for the whole hold
+        public static boolean HOLD_POSITION_ENABLED = true;      // Hold X/Y position
+        public static boolean HOLD_HEADING_ENABLED = true;       // Hold heading so a push cannot spin the robot
 
-        // ---------- One-knob tuning ----------
-        public static double HOLD_AGGRESSION = 0.75;             // Overall strength multiplier for translation hold
+        // ---------- Latching the target after the driver lets go ----------
+        public static double HOLD_SETTLE_SPEED_IPS = 2.0;        // "Stopped" = slower than this (in/s)...
+        public static double HOLD_SETTLE_TURN_DPS = 10.0;        // ...and turning slower than this (deg/s)...
+        public static long HOLD_SETTLE_STILL_MS = 80;            // ...continuously for this long
+        public static long HOLD_SETTLE_TIMEOUT_MS = 600;         // Latch anyway after this long, even if still moving
 
-        // ---------- Translation controller (field-frame PD, then rotate to robot frame) ----------
-        public static double HOLD_POSITION_KP = 0.12;            // Power per inch of field-position error
-        public static double HOLD_VELOCITY_KD = 0.035;           // Power per inch/sec of field-frame velocity
-        public static double HOLD_MAX_POWER = 0.25;              // Max correction per field axis; verify directions before raising
-        public static double HOLD_MIN_POWER = 0.05;              // Minimum correction to overcome drivetrain friction
-        public static double HOLD_POSITION_TOLERANCE_IN = 0.25;  // Matches realistic Pinpoint tracking tolerance
-        public static double HOLD_VELOCITY_TOLERANCE_IPS = 0.60; // Speed deadband inside position tolerance
-        public static double HOLD_VELOCITY_FILTER_ALPHA = 0.30;  // Low-pass filter for pose-delta velocity (0-1; higher = faster)
-        public static long HOLD_ENGAGE_DELAY_MS = 120;           // Capture release pose immediately; wait briefly before applying hold power
+        // ---------- Position controller (field-frame PD, vector-limited) ----------
+        public static double HOLD_AGGRESSION = 1.0;              // Multiplies position KP and KD together
+        public static double HOLD_POSITION_KP = 0.12;            // Power per inch of position error
+        public static double HOLD_VELOCITY_KD = 0.015;           // Power per inch/sec of speed (damping)
+        public static double HOLD_MAX_POWER = 0.60;              // Cap on the total correction power
+        public static double HOLD_MIN_POWER = 0.08;              // Push floor while outside tolerance (overcomes friction)
+        public static double HOLD_STRAFE_MULTIPLIER = 1.1;       // Mecanum strafes less efficiently than it drives forward
+        public static double HOLD_POSITION_TOLERANCE_IN = 0.4;   // No correction inside this radius (when also slow)
+        public static double HOLD_VELOCITY_TOLERANCE_IPS = 1.0;  // "Slow" threshold used with the position tolerance
+        public static double HOLD_VELOCITY_FILTER_ALPHA = 0.35;  // Low-pass on pose-derived velocity (0-1, higher = faster)
 
-        // ---------- Heading hold while position hold is active ----------
-        public static double HOLD_HEADING_KP = 0.015;            // Turn power per degree of heading error
-        public static double HOLD_HEADING_MAX_TURN = 0.30;       // Max turn power from heading hold
-        public static double HOLD_HEADING_TOLERANCE_DEG = 1.0;   // Ignore heading error smaller than this
-        public static boolean HOLD_HEADING_REVERSE = false;      // Flip if heading hold pushes the robot AWAY from its target heading
+        // ---------- Heading controller (PD) ----------
+        public static double HOLD_HEADING_KP = 0.020;            // Turn power per degree of heading error
+        public static double HOLD_HEADING_KD = 0.0025;           // Turn power per deg/sec of turn rate (damping)
+        public static double HOLD_HEADING_MAX_TURN = 0.50;       // Cap on turn power
+        public static double HOLD_HEADING_MIN_TURN = 0.06;       // Turn floor while outside tolerance (overcomes friction)
+        public static double HOLD_HEADING_TOLERANCE_DEG = 1.0;   // No correction inside this error
 
-        // ---------- Safety net ----------
-        public static double HOLD_MAX_ERROR_IN = 5.0;            // Maximum error magnitude used by the hold controller (inches)
+        // ---------- Direction fixes (test with the robot on blocks - see the tuning guide) ----------
+        public static boolean HOLD_REVERSE_FORWARD = false;      // Flip if the hold pushes the robot AWAY along its forward axis
+        public static boolean HOLD_REVERSE_STRAFE = false;       // Flip if the hold pushes the robot AWAY sideways
+        public static boolean HOLD_HEADING_REVERSE = false;      // Flip if the hold turns the robot AWAY from its target heading
+
+        // ---------- Safety ----------
+        public static double HOLD_GIVE_UP_DISTANCE_IN = 24.0;    // Pushed farther than this: stop fighting, hold the new spot. 0 = never
 
         // ---------- Debug ----------
         public static boolean HOLD_DEBUG_TELEMETRY = true;       // Show hold error/speed/heading numbers (graphable in Dashboard)
@@ -344,7 +360,7 @@ public class robertadev extends LinearOpMode {
 
     // ---------- Drivetrain ownership ----------
     // Routines only create commands. applyDriveCommand() is the sole drivetrain writer in the main loop.
-    private enum DriveOwner { DRIVER, WHEEL_TEST, APRILTAG_ALIGN, HOLD_DELAY, POSITION_HOLD, STOPPED }
+    private enum DriveOwner { DRIVER, WHEEL_TEST, APRILTAG_ALIGN, HOLD_SETTLE, POSITION_HOLD, STOPPED }
     private DriveOwner currentDriveOwner = DriveOwner.STOPPED;
 
     private static final class DriveCommand {
@@ -387,9 +403,9 @@ public class robertadev extends LinearOpMode {
             return new DriveCommand(DriveOwner.STOPPED, 0.0, 0.0, 0.0);
         }
 
-        static DriveCommand holdDelay() {
-            // Zero motor command while the release-position hold is pending.
-            return new DriveCommand(DriveOwner.HOLD_DELAY, 0.0, 0.0, 0.0);
+        static DriveCommand holdSettle() {
+            // Zero motor command (BRAKE) while the hold waits for the robot to stop.
+            return new DriveCommand(DriveOwner.HOLD_SETTLE, 0.0, 0.0, 0.0);
         }
     }
 
@@ -406,27 +422,26 @@ public class robertadev extends LinearOpMode {
 
     private double fieldHeadingOffsetDeg = 0.0;
 
-    // ---------- Pinpoint Translation-Hold Controller State ----------
-    private boolean translationHoldActive = false;
-    private boolean holdEngagePending = false;
-    private long holdEngageStartMs = 0;
-    private double translationHoldTargetXIn = 0.0;
-    private double translationHoldTargetYIn = 0.0;
-    private double translationHoldLastXIn = 0.0;
-    private double translationHoldLastYIn = 0.0;
-    private long translationHoldLastUpdateMs = 0;
-    private double translationHoldVelocityXIPS = 0.0;
-    private double translationHoldVelocityYIPS = 0.0;
-    private double translationHoldErrorXIn = 0.0; // field X error
-    private double translationHoldErrorYIn = 0.0; // field Y error
-    private double translationHoldRobotErrorForwardIn = 0.0;
-    private double translationHoldRobotErrorRightIn = 0.0;
-    private double translationHoldPowerX = 0.0; // robot-forward correction
-    private double translationHoldPowerY = 0.0; // robot-right correction
-    private double holdHeadingTargetDeg = 0.0;
-    private double holdHeadingErrorDeg = 0.0;
-    private double holdHeadingTurnPower = 0.0;
-    private boolean holdErrorClamped = false;
+    // ---------- Position / heading hold state ----------
+    // OFF      : hold not engaged (driver or an assist owns the drivetrain)
+    // SETTLING : sticks are neutral; brake until the robot has stopped, then latch the target
+    // HOLDING  : target latched; PD correction active
+    private enum HoldPhase { OFF, SETTLING, HOLDING }
+    private HoldPhase holdPhase = HoldPhase.OFF;
+    private long holdSettleStartNs = 0L;
+    private long holdStillSinceNs = 0L; // 0 = not currently still
+    private int holdGiveUpCount = 0;    // Times the hold gave up after being pushed past HOLD_GIVE_UP_DISTANCE_IN
+    private String holdStatus = "ARMED - WAITING FOR NEUTRAL STICKS";
+
+    // Pose-derived motion estimate (Pinpoint field frame). Runs every loop, whatever the hold is doing.
+    private long holdLastPoseNs = 0L;
+    private double holdLastXIn = 0.0, holdLastYIn = 0.0, holdLastHeadingDeg = 0.0;
+    private double holdVelXIps = 0.0, holdVelYIps = 0.0, holdHeadingRateDps = 0.0;
+
+    // Latched target, live error (target - current) and the last correction that was commanded.
+    private double holdTargetXIn = 0.0, holdTargetYIn = 0.0, holdTargetHeadingDeg = 0.0;
+    private double holdErrXIn = 0.0, holdErrYIn = 0.0, holdErrHeadingDeg = 0.0;
+    private double holdCmdForward = 0.0, holdCmdStrafeRight = 0.0, holdCmdTurn = 0.0;
 
     private double lastXOffset = Double.NaN, lastYOffset = Double.NaN;
     private boolean lastXEncoderRev = false, lastYEncoderRev = false;
@@ -539,6 +554,7 @@ public class robertadev extends LinearOpMode {
                 robotX = pinpoint.getPosX(DistanceUnit.INCH);
                 robotY = pinpoint.getPosY(DistanceUnit.INCH);
                 robotHeadingDeg = headingDeg();
+                updateHoldMotionEstimate();
             }
 
             handleButtons(now);
@@ -1048,7 +1064,7 @@ public class robertadev extends LinearOpMode {
             } else if (limelight == null) {
                 assistStatus = "NO LIMELIGHT";
             } else {
-                disableTranslationHold();
+                resetPositionHold();
                 autoAlignActive = true;
                 alignTagSeen = false;
                 lastAlignTagSeenMs = 0L;
@@ -1132,7 +1148,7 @@ public class robertadev extends LinearOpMode {
     /** Changes assist state only; it never writes drivetrain power. */
     private void cancelAssist(String reason) {
         autoAlignActive = false;
-        disableTranslationHold();
+        resetPositionHold();
         assistStatus = reason;
         statusHoldUntilMs = System.currentTimeMillis() + 4000;
     }
@@ -1153,21 +1169,21 @@ public class robertadev extends LinearOpMode {
                 assistStatus = "MANUAL OVERRIDE";
                 statusHoldUntilMs = now + 1000;
             }
-            disableTranslationHold();
+            resetPositionHold();
             return runManualDrive(robotHeadingDeg);
         }
 
         if (autoAlignActive) {
-            disableTranslationHold();
+            resetPositionHold();
             DriveCommand alignCommand = runAprilTagAlign(tagView, now);
             return autoAlignActive ? alignCommand : DriveCommand.stop();
         }
 
-        if (Config.TRANSLATION_HOLD_ENABLED && pinpoint != null) {
-            return runTranslationHold(now);
+        if (Config.HOLD_ENABLED && pinpoint != null) {
+            return runPositionHold();
         }
 
-        disableTranslationHold();
+        resetPositionHold();
         return DriveCommand.stop();
     }
 
@@ -1202,198 +1218,222 @@ public class robertadev extends LinearOpMode {
     }
 
     /**
-     * Holds Pinpoint translation and, optionally, heading. This is called only by the drivetrain
-     * arbiter after confirming that the driver has no active drive input and no assist owns drive.
-     *
-     * Both position error and velocity are calculated in the Pinpoint field X/Y frame. The resulting
-     * correction vector is then rotated into robot-forward / robot-right coordinates. This avoids
-     * assuming an undocumented frame for Pinpoint getVelX()/getVelY().
+     * Pose-derived field-frame velocity and turn rate. Updated every loop, even while the driver is
+     * driving, so the numbers are already valid the instant the sticks go neutral.
      */
-    private DriveCommand runTranslationHold(long now) {
-        if (!Config.TRANSLATION_HOLD_ENABLED || pinpoint == null) {
-            disableTranslationHold();
-            return DriveCommand.stop();
+    private void updateHoldMotionEstimate() {
+        if (pinpoint == null) return;
+
+        double x = pinpoint.getPosX(DistanceUnit.INCH);
+        double y = pinpoint.getPosY(DistanceUnit.INCH);
+        double heading = pinpoint.getHeading(AngleUnit.DEGREES);
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(heading)) {
+            holdLastPoseNs = 0L;
+            return;
         }
 
-        double currentX = pinpoint.getPosX(DistanceUnit.INCH);
-        double currentY = pinpoint.getPosY(DistanceUnit.INCH);
-        // Use Pinpoint's raw heading because its X/Y pose coordinates and heading share this frame.
-        double poseHeadingDeg = pinpoint.getHeading(AngleUnit.DEGREES);
-
-        if (!Double.isFinite(currentX) || !Double.isFinite(currentY) || !Double.isFinite(poseHeadingDeg)) {
-            disableTranslationHold();
-            return DriveCommand.stop();
-        }
-
-        if (!translationHoldActive) {
-            captureTranslationHold(currentX, currentY, poseHeadingDeg, now);
-        } else {
-            updateHoldVelocity(currentX, currentY, now);
-        }
-
-        // Pinpoint field-frame position error: X+ is forward at heading 0, Y+ is left.
-        translationHoldErrorXIn = translationHoldTargetXIn - currentX;
-        translationHoldErrorYIn = translationHoldTargetYIn - currentY;
-
-        // Bound the error vector to avoid commanding an unexpectedly large recovery after a
-        // localization discontinuity. The stored target itself is never moved by this guard.
-        double errorMagnitude = Math.hypot(translationHoldErrorXIn, translationHoldErrorYIn);
-        double maxAllowedError = Math.max(1.0, Config.HOLD_MAX_ERROR_IN);
-        holdErrorClamped = false;
-        if (Config.HOLD_RUNAWAY_GUARD_ENABLED && errorMagnitude > maxAllowedError) {
-            double scale = maxAllowedError / errorMagnitude;
-            translationHoldErrorXIn *= scale;
-            translationHoldErrorYIn *= scale;
-            holdErrorClamped = true;
-        }
-
-        // Convert the field error to robot-forward / robot-right for telemetry and motor output.
-        double headingRad = Math.toRadians(normalizeDegrees(poseHeadingDeg));
-        double cos = Math.cos(headingRad);
-        double sin = Math.sin(headingRad);
-        translationHoldRobotErrorForwardIn = translationHoldErrorXIn * cos
-                + translationHoldErrorYIn * sin;
-        translationHoldRobotErrorRightIn = translationHoldErrorXIn * sin
-                - translationHoldErrorYIn * cos;
-
-        // Small neutral dwell: the target was latched at the first neutral-input frame.
-        // Keep motor output at zero during the dwell while continuing to measure velocity.
-        // Any coast during this period is corrected back to the original release position.
-        if (holdEngagePending) {
-            long delayMs = Math.max(0L, Config.HOLD_ENGAGE_DELAY_MS);
-            if (now - holdEngageStartMs < delayMs) {
-                translationHoldPowerX = 0.0;
-                translationHoldPowerY = 0.0;
-                holdHeadingErrorDeg = 0.0;
-                holdHeadingTurnPower = 0.0;
-                return DriveCommand.holdDelay();
-            }
-            holdEngagePending = false;
-        }
-
-        // PD is calculated in the same field frame for BOTH axes.
-        double correctionFieldX = calculateTranslationHoldPower(
-                translationHoldErrorXIn, translationHoldVelocityXIPS);
-        double correctionFieldY = calculateTranslationHoldPower(
-                translationHoldErrorYIn, translationHoldVelocityYIPS);
-
-        // Rotate the field-frame correction vector into robot-centric drive commands.
-        double holdForward = correctionFieldX * cos + correctionFieldY * sin;
-        double holdStrafeRight = correctionFieldX * sin - correctionFieldY * cos;
-        translationHoldPowerX = holdForward;
-        translationHoldPowerY = holdStrafeRight;
-
-        // Heading hold is independent, but still runs only while every drive stick is neutral.
-        holdHeadingErrorDeg = 0.0;
-        holdHeadingTurnPower = 0.0;
-        if (Config.HOLD_HEADING_ENABLED) {
-            holdHeadingErrorDeg = normalizeDegrees(holdHeadingTargetDeg - poseHeadingDeg);
-            if (Math.abs(holdHeadingErrorDeg) > Config.HOLD_HEADING_TOLERANCE_DEG) {
-                double sign = Config.HOLD_HEADING_REVERSE ? 1.0 : -1.0;
-                double maxTurn = clip(Config.HOLD_HEADING_MAX_TURN, 0.0, 1.0);
-                holdHeadingTurnPower = clip(sign * holdHeadingErrorDeg * Config.HOLD_HEADING_KP,
-                        -maxTurn, maxTurn);
+        long nowNs = System.nanoTime();
+        if (holdLastPoseNs != 0L) {
+            double dtSec = (nowNs - holdLastPoseNs) / 1.0e9;
+            if (dtSec < 0.002) return; // Too soon for a meaningful difference; keep the older sample
+            if (dtSec <= 0.25) {
+                double alpha = clip(Config.HOLD_VELOCITY_FILTER_ALPHA, 0.01, 1.0);
+                double rawVx = clip((x - holdLastXIn) / dtSec, -150.0, 150.0);
+                double rawVy = clip((y - holdLastYIn) / dtSec, -150.0, 150.0);
+                double rawRate = clip(normalizeDegrees(heading - holdLastHeadingDeg) / dtSec, -1000.0, 1000.0);
+                holdVelXIps += alpha * (rawVx - holdVelXIps);
+                holdVelYIps += alpha * (rawVy - holdVelYIps);
+                holdHeadingRateDps += alpha * (rawRate - holdHeadingRateDps);
+            } else {
+                // Long scheduling gap: do not invent a velocity spike from it.
+                holdVelXIps = 0.0;
+                holdVelYIps = 0.0;
+                holdHeadingRateDps = 0.0;
             }
         }
 
-        if (!Double.isFinite(holdForward) || !Double.isFinite(holdStrafeRight)
-                || !Double.isFinite(holdHeadingTurnPower)) {
-            disableTranslationHold();
-            return DriveCommand.stop();
-        }
-
-        return new DriveCommand(DriveOwner.POSITION_HOLD,
-                holdForward, holdStrafeRight, holdHeadingTurnPower);
-    }
-
-    /** Latches the current Pinpoint pose as the hold target. */
-    private void captureTranslationHold(double currentX, double currentY, double poseHeadingDeg, long now) {
-        translationHoldActive = true;
-        translationHoldTargetXIn = currentX;
-        translationHoldTargetYIn = currentY;
-        translationHoldLastXIn = currentX;
-        translationHoldLastYIn = currentY;
-        translationHoldLastUpdateMs = now;
-        translationHoldVelocityXIPS = 0.0;
-        translationHoldVelocityYIPS = 0.0;
-        holdHeadingTargetDeg = poseHeadingDeg;
-        holdEngagePending = true;
-        holdEngageStartMs = now;
+        holdLastXIn = x;
+        holdLastYIn = y;
+        holdLastHeadingDeg = heading;
+        holdLastPoseNs = nowNs;
     }
 
     /**
-     * Estimates field-frame velocity from consecutive Pinpoint field positions. This guarantees
-     * that the derivative term uses the same coordinate frame as the field-frame position error.
+     * Position + heading hold. Called only by the drivetrain arbiter, and only when the driver has no
+     * stick input and no assist (AprilTag align) owns the drivetrain.
+     *
+     *  SETTLING: command zero power (the motors are in BRAKE) until the robot has been still for
+     *            HOLD_SETTLE_STILL_MS, then latch the current Pinpoint pose as the target. Latching
+     *            AFTER the robot stops means it is never dragged back to where the sticks were released.
+     *  HOLDING : position PD in the Pinpoint field frame, limited as a vector so the correction always
+     *            points at the target, then rotated into robot forward / right. A separate PD holds heading.
      */
-    private void updateHoldVelocity(double currentX, double currentY, long now) {
-        long elapsedMs = now - translationHoldLastUpdateMs;
-        if (elapsedMs > 0 && elapsedMs <= 250) {
-            double dtSec = elapsedMs / 1000.0;
-            double rawVelocityX = clip((currentX - translationHoldLastXIn) / dtSec, -100.0, 100.0);
-            double rawVelocityY = clip((currentY - translationHoldLastYIn) / dtSec, -100.0, 100.0);
-            double alpha = clip(Config.HOLD_VELOCITY_FILTER_ALPHA, 0.01, 1.0);
-            translationHoldVelocityXIPS += alpha * (rawVelocityX - translationHoldVelocityXIPS);
-            translationHoldVelocityYIPS += alpha * (rawVelocityY - translationHoldVelocityYIPS);
-        } else if (elapsedMs > 250) {
-            // Ignore a long scheduling gap rather than manufacturing an unrealistic velocity spike.
-            translationHoldVelocityXIPS = 0.0;
-            translationHoldVelocityYIPS = 0.0;
+    private DriveCommand runPositionHold() {
+        boolean holdPosition = Config.HOLD_POSITION_ENABLED;
+        boolean holdHeading = Config.HOLD_HEADING_ENABLED;
+        if (!Config.HOLD_ENABLED || pinpoint == null || !(holdPosition || holdHeading)) {
+            resetPositionHold();
+            return DriveCommand.stop();
         }
 
-        translationHoldLastXIn = currentX;
-        translationHoldLastYIn = currentY;
-        translationHoldLastUpdateMs = now;
+        // A faulted Pinpoint (pod missing, IMU runaway, bad read) must never be allowed to drive the robot.
+        if (String.valueOf(pinpoint.getDeviceStatus()).startsWith("FAULT")) {
+            resetPositionHold();
+            holdStatus = "PINPOINT FAULT - HOLD OFF";
+            return DriveCommand.stop();
+        }
+
+        double x = pinpoint.getPosX(DistanceUnit.INCH);
+        double y = pinpoint.getPosY(DistanceUnit.INCH);
+        // Raw Pinpoint heading: it shares a frame with the X/Y pose (REVERSE_HEADING only affects field-centric driving).
+        double heading = pinpoint.getHeading(AngleUnit.DEGREES);
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(heading)) {
+            resetPositionHold();
+            holdStatus = "BAD POSE - HOLD OFF";
+            return DriveCommand.stop();
+        }
+
+        long nowNs = System.nanoTime();
+
+        if (holdPhase == HoldPhase.OFF) {
+            holdPhase = HoldPhase.SETTLING;
+            holdSettleStartNs = nowNs;
+            holdStillSinceNs = 0L;
+        }
+
+        // ---------- SETTLING: brake, wait for the robot to stop, then latch ----------
+        if (holdPhase == HoldPhase.SETTLING) {
+            boolean still = Math.hypot(holdVelXIps, holdVelYIps) <= Math.max(0.0, Config.HOLD_SETTLE_SPEED_IPS)
+                    && Math.abs(holdHeadingRateDps) <= Math.max(0.0, Config.HOLD_SETTLE_TURN_DPS);
+            if (!still) {
+                holdStillSinceNs = 0L;
+            } else if (holdStillSinceNs == 0L) {
+                holdStillSinceNs = nowNs;
+            }
+
+            boolean settled = holdStillSinceNs != 0L
+                    && nowNs - holdStillSinceNs >= Math.max(0L, Config.HOLD_SETTLE_STILL_MS) * 1_000_000L;
+            boolean timedOut = nowNs - holdSettleStartNs
+                    >= Math.max(0L, Config.HOLD_SETTLE_TIMEOUT_MS) * 1_000_000L;
+            if (!settled && !timedOut) {
+                holdStatus = "SETTLING - WAITING TO STOP";
+                return DriveCommand.holdSettle();
+            }
+
+            holdTargetXIn = x;
+            holdTargetYIn = y;
+            holdTargetHeadingDeg = heading;
+            holdPhase = HoldPhase.HOLDING;
+        }
+
+        // ---------- HOLDING ----------
+        // Errors are target - current in the Pinpoint frame: X+ forward at heading 0, Y+ left, heading CCW+.
+        holdErrXIn = holdTargetXIn - x;
+        holdErrYIn = holdTargetYIn - y;
+        holdErrHeadingDeg = normalizeDegrees(holdTargetHeadingDeg - heading);
+
+        // Shoved a long way (or a pod lifted and tracking slipped): stop fighting and keep the new spot.
+        double giveUpIn = Config.HOLD_GIVE_UP_DISTANCE_IN;
+        if (holdPosition && giveUpIn > 0.0 && Math.hypot(holdErrXIn, holdErrYIn) > giveUpIn) {
+            holdTargetXIn = x;
+            holdTargetYIn = y;
+            holdErrXIn = 0.0;
+            holdErrYIn = 0.0;
+            holdGiveUpCount++;
+        }
+
+        // ----- Position: field-frame PD, then rotate into robot forward / right -----
+        double forwardCmd = 0.0;
+        double strafeCmd = 0.0;
+        if (holdPosition) {
+            double errMag = Math.hypot(holdErrXIn, holdErrYIn);
+            double speed = Math.hypot(holdVelXIps, holdVelYIps);
+            boolean inTolerance = errMag <= Math.max(0.0, Config.HOLD_POSITION_TOLERANCE_IN);
+            boolean slow = speed <= Math.max(0.0, Config.HOLD_VELOCITY_TOLERANCE_IPS);
+
+            if (!(inTolerance && slow)) {
+                double aggression = clip(Config.HOLD_AGGRESSION, 0.1, 3.0);
+                double kp = Math.max(0.0, Config.HOLD_POSITION_KP) * aggression;
+                double kd = Math.max(0.0, Config.HOLD_VELOCITY_KD) * aggression;
+                double maxPower = clip(Config.HOLD_MAX_POWER, 0.0, 1.0);
+                double minPower = clip(Config.HOLD_MIN_POWER, 0.0, maxPower);
+
+                // Proportional push toward the target, with a floor so it can overcome friction.
+                double pushX = kp * holdErrXIn;
+                double pushY = kp * holdErrYIn;
+                double pushMag = Math.hypot(pushX, pushY);
+                if (!inTolerance && pushMag > 1e-6 && pushMag < minPower) {
+                    double floorScale = minPower / pushMag;
+                    pushX *= floorScale;
+                    pushY *= floorScale;
+                }
+
+                // Damping is applied AFTER the floor so it can still brake an approach.
+                double outX = pushX - kd * holdVelXIps;
+                double outY = pushY - kd * holdVelYIps;
+
+                // Limit the total magnitude, not each axis, so the push always points at the target.
+                double outMag = Math.hypot(outX, outY);
+                if (outMag > maxPower && outMag > 1e-6) {
+                    double limitScale = maxPower / outMag;
+                    outX *= limitScale;
+                    outY *= limitScale;
+                }
+
+                double headingRad = Math.toRadians(heading);
+                double cos = Math.cos(headingRad);
+                double sin = Math.sin(headingRad);
+                forwardCmd = outX * cos + outY * sin;
+                strafeCmd = (outX * sin - outY * cos) * Math.max(0.0, Config.HOLD_STRAFE_MULTIPLIER);
+                if (Config.HOLD_REVERSE_FORWARD) forwardCmd = -forwardCmd;
+                if (Config.HOLD_REVERSE_STRAFE) strafeCmd = -strafeCmd;
+            }
+        }
+
+        // ----- Heading: PD in CCW-positive units -----
+        double turnCmd = 0.0;
+        if (holdHeading) {
+            if (Math.abs(holdErrHeadingDeg) > Math.max(0.0, Config.HOLD_HEADING_TOLERANCE_DEG)) {
+                double maxTurn = clip(Config.HOLD_HEADING_MAX_TURN, 0.0, 1.0);
+                double minTurn = clip(Config.HOLD_HEADING_MIN_TURN, 0.0, maxTurn);
+
+                double pTurn = Math.max(0.0, Config.HOLD_HEADING_KP) * holdErrHeadingDeg;
+                if (Math.abs(pTurn) < minTurn) {
+                    pTurn = Math.copySign(minTurn, holdErrHeadingDeg);
+                }
+                double ccwTurn = clip(pTurn - Math.max(0.0, Config.HOLD_HEADING_KD) * holdHeadingRateDps,
+                        -maxTurn, maxTurn);
+
+                // The shared mixer treats +turn as clockwise, so a counter-clockwise correction is negative.
+                turnCmd = (Config.HOLD_HEADING_REVERSE ? 1.0 : -1.0) * ccwTurn;
+            }
+        }
+
+        if (!Double.isFinite(forwardCmd) || !Double.isFinite(strafeCmd) || !Double.isFinite(turnCmd)) {
+            resetPositionHold();
+            holdStatus = "BAD HOLD OUTPUT - HOLD OFF";
+            return DriveCommand.stop();
+        }
+
+        holdCmdForward = forwardCmd;
+        holdCmdStrafeRight = strafeCmd;
+        holdCmdTurn = turnCmd;
+        holdStatus = "HOLDING";
+        return new DriveCommand(DriveOwner.POSITION_HOLD, forwardCmd, strafeCmd, turnCmd);
     }
 
-    /** Calculates one axis correction in a common field frame using position error and velocity. */
-    private double calculateTranslationHoldPower(double positionErrorIn, double velocityIPS) {
-        double positionTolerance = Math.max(0.0, Config.HOLD_POSITION_TOLERANCE_IN);
-        double velocityTolerance = Math.max(0.0, Config.HOLD_VELOCITY_TOLERANCE_IPS);
-
-        if (Math.abs(positionErrorIn) <= positionTolerance
-                && Math.abs(velocityIPS) <= velocityTolerance) {
-            return 0.0;
-        }
-
-        double aggression = clip(Config.HOLD_AGGRESSION, 0.25, 2.5);
-        double maxPower = clip(Config.HOLD_MAX_POWER, 0.01, 1.0);
-        double minPower = clip(Config.HOLD_MIN_POWER, 0.0, maxPower);
-
-        // Positive error commands motion toward target; positive velocity means moving in positive direction.
-        // Damping opposes velocity: - velocityIPS * KD.
-        double output = aggression * (positionErrorIn * Math.max(0.0, Config.HOLD_POSITION_KP)
-                - velocityIPS * Math.max(0.0, Config.HOLD_VELOCITY_KD));
-
-        // Keep the full PD result. When velocity is toward the target, the derivative term may
-        // legitimately reverse the command to brake before crossing the target.
-
-        output = clip(output, -maxPower, maxPower);
-
-        // Apply minimum power floor only when driving TOWARD target to overcome drivetrain friction.
-        boolean towardTarget = Math.abs(positionErrorIn) > positionTolerance
-                && Math.signum(output) == Math.signum(positionErrorIn);
-        if (towardTarget && Math.abs(output) > 0.001 && Math.abs(output) < minPower) {
-            output = Math.copySign(minPower, output);
-        }
-        return output;
-    }
-
-    /** Clears the latched target so the next idle period captures a fresh position. */
-    private void disableTranslationHold() {
-        translationHoldActive = false;
-        holdEngagePending = false;
-        holdEngageStartMs = 0;
-        translationHoldLastUpdateMs = 0;
-        translationHoldVelocityXIPS = 0.0;
-        translationHoldVelocityYIPS = 0.0;
-        translationHoldErrorXIn = 0.0;
-        translationHoldErrorYIn = 0.0;
-        translationHoldRobotErrorForwardIn = 0.0;
-        translationHoldRobotErrorRightIn = 0.0;
-        translationHoldPowerX = 0.0;
-        translationHoldPowerY = 0.0;
-        holdHeadingErrorDeg = 0.0;
-        holdHeadingTurnPower = 0.0;
+    /** Releases the hold. The next neutral-stick period settles, then latches a fresh target. */
+    private void resetPositionHold() {
+        holdPhase = HoldPhase.OFF;
+        holdSettleStartNs = 0L;
+        holdStillSinceNs = 0L;
+        holdErrXIn = 0.0;
+        holdErrYIn = 0.0;
+        holdErrHeadingDeg = 0.0;
+        holdCmdForward = 0.0;
+        holdCmdStrafeRight = 0.0;
+        holdCmdTurn = 0.0;
+        holdStatus = "ARMED - WAITING FOR NEUTRAL STICKS";
     }
 
     /** The only drivetrain output point called during the active main loop. */
@@ -1401,7 +1441,7 @@ public class robertadev extends LinearOpMode {
         // Last-line safety gate: even if a future caller selects the wrong mode, live driver
         // input replaces an automatic command before any motor receives power.
         if (hasManualDriveCommand()) {
-            disableTranslationHold();
+            resetPositionHold();
             command = runManualDrive(headingDeg());
             currentDriveOwner = command.owner;
         }
@@ -1839,34 +1879,29 @@ public class robertadev extends LinearOpMode {
         telemetry.addData("Pod Directions", "X %s | Y %s",
                 Config.REVERSE_X_ENCODER ? "REVERSED" : "FORWARD",
                 Config.REVERSE_Y_ENCODER ? "REVERSED" : "FORWARD");
-        telemetry.addData("Translation Hold", !Config.TRANSLATION_HOLD_ENABLED ? "DISABLED (CONFIG)"
+        String holdLine = !Config.HOLD_ENABLED ? "DISABLED (CONFIG)"
                 : (pinpoint == null ? "UNAVAILABLE (NO PINPOINT)"
                 : (autoAlignActive ? "BYPASSED (APRILTAG ALIGN)"
                 : (hasManualDriveCommand() ? "SUSPENDED (DRIVER INPUT)"
-                : (holdEngagePending ? "PENDING - NEUTRAL DELAY"
-                : (translationHoldActive ? "ACTIVE" : "ARMED - WAITING FOR NEUTRAL STICKS"))))));
-        telemetry.addData("Hold Engage Delay", "%d ms", Config.HOLD_ENGAGE_DELAY_MS);
-        if (translationHoldActive) {
+                : holdStatus)));
+        telemetry.addData("Position Hold", holdLine);
+        if (holdPhase == HoldPhase.HOLDING) {
             telemetry.addData("Hold Target", "X %.2f in | Y %.2f in | H %.1f deg",
-                    translationHoldTargetXIn, translationHoldTargetYIn, holdHeadingTargetDeg);
-            telemetry.addData("Hold Error Field X/Y", "%+.2f / %+.2f in",
-                    translationHoldErrorXIn, translationHoldErrorYIn);
-            telemetry.addData("Hold Error Robot F/R", "%+.2f / %+.2f in",
-                    translationHoldRobotErrorForwardIn, translationHoldRobotErrorRightIn);
-            telemetry.addData("Hold Power Fwd/Right", "%+.3f / %+.3f",
-                    translationHoldPowerX, translationHoldPowerY);
-            telemetry.addData("Hold Velocity Field X/Y", "%+.2f / %+.2f in/s (pose-derived)",
-                    translationHoldVelocityXIPS, translationHoldVelocityYIPS);
-            telemetry.addData("Hold Heading", Config.HOLD_HEADING_ENABLED
-                    ? String.format(Locale.US, "target %.1f | err %+.1f deg | turn %+.2f",
-                    holdHeadingTargetDeg, holdHeadingErrorDeg, holdHeadingTurnPower)
-                    : "DISABLED");
-            telemetry.addData("Hold Error Guard", holdErrorClamped ? "CLAMPING ERROR" : "NORMAL");
+                    holdTargetXIn, holdTargetYIn, holdTargetHeadingDeg);
+            telemetry.addData("Hold Error", "X %+.2f | Y %+.2f in | H %+.1f deg",
+                    holdErrXIn, holdErrYIn, holdErrHeadingDeg);
+            telemetry.addData("Hold Cmd Fwd/Right/Turn", "%+.3f / %+.3f / %+.3f",
+                    holdCmdForward, holdCmdStrafeRight, holdCmdTurn);
+            telemetry.addData("Hold Velocity", "X %+.2f | Y %+.2f in/s | turn %+.1f deg/s",
+                    holdVelXIps, holdVelYIps, holdHeadingRateDps);
+            if (holdGiveUpCount > 0) {
+                telemetry.addData("Hold Give-ups", holdGiveUpCount);
+            }
             if (Config.HOLD_DEBUG_TELEMETRY) {
                 // Plain numbers so FTC Dashboard can graph them
-                telemetry.addData("hold_err_in", Math.hypot(translationHoldErrorXIn, translationHoldErrorYIn));
-                telemetry.addData("hold_speed_ips", Math.hypot(translationHoldVelocityXIPS, translationHoldVelocityYIPS));
-                telemetry.addData("hold_heading_err_deg", holdHeadingErrorDeg);
+                telemetry.addData("hold_err_in", Math.hypot(holdErrXIn, holdErrYIn));
+                telemetry.addData("hold_speed_ips", Math.hypot(holdVelXIps, holdVelYIps));
+                telemetry.addData("hold_heading_err_deg", holdErrHeadingDeg);
             }
         }
         double actualVel = shooter != null ? shooter.getVelocity() : 0.0;
