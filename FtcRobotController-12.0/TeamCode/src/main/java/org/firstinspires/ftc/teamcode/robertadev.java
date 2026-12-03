@@ -83,7 +83,7 @@ public class robertadev extends LinearOpMode {
         // ---------- Shooter motor control ----------
         public static boolean SHOOTER_ENABLED = true;
         public static boolean REVERSE_SHOOTER = false;
-        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = true;
+        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = false;
         public static double SHOOTER_MANUAL_VELOCITY = 1800.0; // Used only when distance control is disabled
         public static long SHOOTER_RAMP_UP_MS = 0;              // 0 = command full target immediately
 
@@ -176,7 +176,7 @@ public class robertadev extends LinearOpMode {
         // Any drive-stick input releases the hold instantly. Tune HEADING first, then POSITION.
 
         // ---------- Master switches ----------
-        public static boolean HOLD_ENABLED = true;               // Master on/off for the whole hold
+        public static boolean HOLD_ENABLED = false;               // Master on/off for the whole hold
         public static boolean HOLD_POSITION_ENABLED = true;      // Hold X/Y position
         public static boolean HOLD_HEADING_ENABLED = true;       // Hold heading so a push cannot spin the robot
 
