@@ -123,7 +123,7 @@ public class robertadev extends LinearOpMode {
         public static boolean SERVO_ENABLED = true;
         public static boolean REVERSE_SERVO = false;
         public static double SERVO_ANGLE_POS1_DEG = 0.0;
-        public static double SERVO_ANGLE_POS2_DEG = 90.0;
+        public static double SERVO_ANGLE_POS2_DEG = 120.0;
         public static double SERVO_ANGLE_MIN_DEG = 0.0;
         public static double SERVO_ANGLE_MAX_DEG = 180.0;
         public static double SERVO_SPEED_DEG_PER_SEC = 0.0;
@@ -131,12 +131,12 @@ public class robertadev extends LinearOpMode {
         public static double SERVO_RAMP_DECEL_DISTANCE_DEG = 0.0;
         public static boolean SERVO_AUTO_TIMER_ENABLED = true;
         public static long SERVO_TIMER_HOLD_MS = 2500;
+        public static boolean REVERSE_RIGHT_SERVO = true;     // Reverse right gate servo relative to left servo
 
         // =====================================================================
         // 1B. FLOWER SERVO (THREE DRIVER-SELECTABLE PRESETS)
         // =====================================================================
         public static boolean FLOWER_ENABLED = true;          // Master enable for the separate Flower servo
-        public static String FLOWER_SERVO_NAME = "flower";    // Exact Robot Configuration hardware name
         public static int FLOWER_START_PRESET = 1;            // Preset commanded at initialization: 1, 2, or 3
 
         // Servo positions are normalized values from 0.0 to 1.0. These are starting examples;
@@ -277,25 +277,33 @@ public class robertadev extends LinearOpMode {
         // =====================================================================
         // 7. HARDWARE CONFIGURATION NAMES (ROBOT CONFIG)
         // =====================================================================
+        // ---------- Drivetrain Motors ----------
         public static String FRONT_LEFT_NAME = "front_left";   // Hardware configuration name for Front Left drive motor
         // Preserve the original project's right-side mapping: the Robot Configuration names
         // for the physical right-side motors are intentionally crossed in this robot's setup.
         public static String FRONT_RIGHT_NAME = "back_right";  // Hardware configuration name mapped to physical Front Right
         public static String BACK_LEFT_NAME = "back_left";     // Hardware configuration name for Back Left drive motor
         public static String BACK_RIGHT_NAME = "front_right";  // Hardware configuration name mapped to physical Back Right
+
+        // ---------- Subsystem Motors & Servos ----------
+        public static String INTAKE_NAME = "intake";           // Hardware configuration name for Intake motor
+        public static String SHOOTER_NAME = "shooter";         // Hardware configuration name for Shooter motor
+        public static String GATE_LEFT_NAME = "GateLeft";      // Hardware configuration name for Left Gate servo
+        public static String GATE_RIGHT_NAME = "GateRight";    // Hardware configuration name for Right Gate servo
+        public static String FLOWER_SERVO_NAME = "flower";    // Hardware configuration name for Flower servo
+        public static String SERVO_NAME = "servo";             // Legacy fallback hardware configuration name
+
+        // ---------- Sensors & Indicators ----------
         public static String PINPOINT_NAME = "pinpoint";       // Hardware configuration name for goBILDA Pinpoint Odometry Computer
         public static String LIMELIGHT_NAME = "limelight";     // Hardware configuration name for Limelight 3A vision sensor
         public static String RGB_LIGHT_NAME = "rgb_light";     // Hardware configuration name for goBILDA RGB Indicator Light (Servo)
-        public static String INTAKE_NAME = "intake";           // Hardware configuration name for Intake motor
-        public static String SHOOTER_NAME = "shooter";         // Hardware configuration name for Shooter motor
-        public static String SERVO_NAME = "servo";             // Hardware configuration name for tuneable custom Servo
     }
 
     // ---------- Hardware Devices ----------
     private DcMotor frontLeft, frontRight, backLeft, backRight;
     private DcMotor intake;
     private DcMotorEx shooter;
-    private Servo customServo;
+    private Servo gateLeft, gateRight;
     private Servo flowerServo;
     private GoBildaPinpointDriver pinpoint;
     private Limelight3A limelight;
@@ -304,7 +312,8 @@ public class robertadev extends LinearOpMode {
     private double lastRgbPosition = -1.0;
 
     // ---------- Motor & Actuator Caching for Bus & Power Efficiency ----------
-    private double lastCustomServoPos = -999;
+    private double lastGateLeftPos = -999;
+    private double lastGateRightPos = -999;
     private double lastIntakePower = -999;
 
     // ---------- Tuneable Servo State & Speed Ramping ----------
@@ -512,6 +521,7 @@ public class robertadev extends LinearOpMode {
             updateLimelightConfigIfNeeded();
             updateShooterPidfIfNeeded();
             updateInitIndicatorLight(now);
+            updateCustomServo(now);
             updateFlowerServo(now);
             if (pinpoint != null) {
                 pinpoint.update();
@@ -712,12 +722,60 @@ public class robertadev extends LinearOpMode {
         }
 
         try {
-            customServo = hardwareMap.get(Servo.class, Config.SERVO_NAME);
-            targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-            currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-            currentServoVelocityDegPerSec = 0.0;
-        } catch (Exception e) {
-            customServo = null;
+            gateLeft = hardwareMap.get(Servo.class, Config.GATE_LEFT_NAME);
+        } catch (Exception e1) {
+            try {
+                gateLeft = hardwareMap.get(Servo.class, "GateLeft");
+            } catch (Exception e2) {
+                try {
+                    gateLeft = hardwareMap.get(Servo.class, Config.SERVO_NAME);
+                } catch (Exception e3) {
+                    gateLeft = null;
+                }
+            }
+        }
+
+        try {
+            gateRight = hardwareMap.get(Servo.class, Config.GATE_RIGHT_NAME);
+        } catch (Exception e1) {
+            try {
+                gateRight = hardwareMap.get(Servo.class, "GateRight");
+            } catch (Exception e2) {
+                try {
+                    gateRight = hardwareMap.get(Servo.class, "Gate Right");
+                } catch (Exception e3) {
+                    gateRight = null;
+                }
+            }
+        }
+
+        targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentServoVelocityDegPerSec = 0.0;
+        servoStatePos1 = true;
+        servoTimerActive = false;
+        servoPos2StartMs = 0;
+        lastServoUpdateMs = System.currentTimeMillis();
+
+        if (Config.SERVO_ENABLED) {
+            double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
+            double normPos = (currentServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+            normPos = clip(normPos, 0.0, 1.0);
+            if (Config.REVERSE_SERVO) {
+                normPos = 1.0 - normPos;
+            }
+
+            double leftNormPos = normPos;
+            double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+
+            if (gateLeft != null) {
+                gateLeft.setPosition(leftNormPos);
+                lastGateLeftPos = leftNormPos;
+            }
+            if (gateRight != null) {
+                gateRight.setPosition(rightNormPos);
+                lastGateRightPos = rightNormPos;
+            }
         }
 
         try {
@@ -841,7 +899,7 @@ public class robertadev extends LinearOpMode {
      * and tunable auto-return timer.
      */
     private void updateCustomServo(long now) {
-        if (customServo == null || !Config.SERVO_ENABLED) return;
+        if ((gateLeft == null && gateRight == null) || !Config.SERVO_ENABLED) return;
 
         if (lastServoUpdateMs == 0) {
             lastServoUpdateMs = now;
@@ -911,10 +969,17 @@ public class robertadev extends LinearOpMode {
             normPos = 1.0 - normPos;
         }
 
+        double leftNormPos = normPos;
+        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+
         // Caching: Only call hardware setPosition if position changed to save bus traffic & power
-        if (Math.abs(normPos - lastCustomServoPos) >= 0.0005) {
-            customServo.setPosition(normPos);
-            lastCustomServoPos = normPos;
+        if (gateLeft != null && Math.abs(leftNormPos - lastGateLeftPos) >= 0.0005) {
+            gateLeft.setPosition(leftNormPos);
+            lastGateLeftPos = leftNormPos;
+        }
+        if (gateRight != null && Math.abs(rightNormPos - lastGateRightPos) >= 0.0005) {
+            gateRight.setPosition(rightNormPos);
+            lastGateRightPos = rightNormPos;
         }
     }
 
@@ -1818,11 +1883,12 @@ public class robertadev extends LinearOpMode {
                 Config.SHOOTER_DISTANCE_CONTROL_ENABLED ? "ON" : "OFF",
                 Config.SHOOTER_PIDF_P, Config.SHOOTER_PIDF_I, Config.SHOOTER_PIDF_D, Config.SHOOTER_PIDF_F)
                 : "NOT FOUND (Name: '" + Config.SHOOTER_NAME + "')");
-        telemetry.addData("Custom Servo", customServo != null
-                ? String.format(Locale.US, "%s (Name: '%s') | Timer: %s (%dms)",
-                Config.SERVO_ENABLED ? "ENABLED" : "DISABLED", Config.SERVO_NAME,
-                Config.SERVO_AUTO_TIMER_ENABLED ? "AUTO" : "MANUAL", Config.SERVO_TIMER_HOLD_MS)
-                : "NOT FOUND (Name: '" + Config.SERVO_NAME + "')");
+        telemetry.addData("Gate Servos", (gateLeft != null || gateRight != null)
+                ? String.format(Locale.US, "%s | Left: '%s' (%s) | Right: '%s' (%s)",
+                Config.SERVO_ENABLED ? "ENABLED" : "DISABLED",
+                Config.GATE_LEFT_NAME, gateLeft != null ? "OK" : "MISSING",
+                Config.GATE_RIGHT_NAME, gateRight != null ? "OK" : "MISSING")
+                : "NOT FOUND");
         telemetry.addData("Flower Servo", flowerServo != null
                 ? String.format(Locale.US, "%s (Name: '%s') | Preset %d | Target %.3f",
                 Config.FLOWER_ENABLED ? "ENABLED" : "DISABLED", Config.FLOWER_SERVO_NAME,
@@ -1916,7 +1982,7 @@ public class robertadev extends LinearOpMode {
         telemetry.addData("Shooter Tag State", shooterTagState);
         telemetry.addData("Shooter Distance Mode", Config.SHOOTER_DISTANCE_CONTROL_ENABLED
                 ? "INTERPOLATED / CLAMPED" : String.format(Locale.US, "FIXED %.0f t/s", Config.SHOOTER_MANUAL_VELOCITY));
-        telemetry.addData("Feeder Servo", customServo != null
+        telemetry.addData("Feeder Gates", (gateLeft != null || gateRight != null)
                 ? String.format(Locale.US, "%s %s| Target %.1f deg | Actual %.1f deg",
                 servoStatePos1 ? "POS 1" : "POS 2",
                 (timerRemainingMs > 0 ? String.format(Locale.US, "(Timer: %.1fs) ", timerRemainingMs / 1000.0) : ""),
