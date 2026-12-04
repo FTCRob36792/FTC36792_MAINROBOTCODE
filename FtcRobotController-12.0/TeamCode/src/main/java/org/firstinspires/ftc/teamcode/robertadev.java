@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * BIOBUZZ TeleOp (driver controls, Pinpoint hold, outer-tag yaw alignment, distance-interpolated shooter)
+ * BIOBUZZ TeleOp (driver controls, Pinpoint hold, distance-interpolated shooter, status light)
  *
  * PS5 DualSense / FTC Gamepad 1 controls (standard FTC button fields):
  *  - Left stick: field-centric mecanum forward/back and strafe
@@ -31,8 +31,8 @@ import java.util.Locale;
  *  - Driver stick input has absolute drivetrain priority and never mixes with hold corrections
  *  - With all drive sticks neutral the robot brakes, then holds its stopped Pinpoint X/Y position and heading
  *  - Each loop selects one DriveCommand and writes the drivetrain exactly once
- *  - Position hold is bypassed while AprilTag alignment is active
- *  - Cross (A): yaw-align to the closest OUTER tag of the locked alliance; press again to cancel
+ *  - Position hold is bypassed while AprilTag alignment is active (alignment is currently disabled)
+ *  - Cross (A): yaw-align to outer tag (DISABLED: ENABLE_APRILTAG_AUTO_ALIGN = false)
  *  - Square (X) during INIT: toggle RED / BLUE alliance
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
  *  - Circle (B): command Flower servo Position 3
@@ -43,6 +43,12 @@ import java.util.Locale;
  *  - L1: intake OUT; L2: intake IN
  *  - R2: shooter ON (distance-interpolated encoder velocity from the outer tag)
  *
+ * ---------------------------------------------------------------------------------------
+ * STATUS LIGHT (TeleOp, highest priority first; timing in Config section 6B)
+ *  - Gate up                        -> solid green
+ *  - R2 held and shooter up to speed -> quick green blink
+ *  - Otherwise                      -> idle blue blink
+ *  - The end-of-match park warning is off (PARK_WARNING_ENABLED = false).
  * ---------------------------------------------------------------------------------------
  * SHOOTER TAG-LOSS GRACE
  *  - While R2 is held, the shooter follows the range to the closest outer tag.
@@ -222,7 +228,7 @@ public class robertadev extends LinearOpMode {
         public static long LIMELIGHT_MAX_RESULT_AGE_MS = 500;    // Reject stale camera results
         public static double LIMELIGHT_YAW_OFFSET_DEG = 0.0;     // Correct camera-to-robot yaw mounting offset (subtracted from tx)
 
-        public static boolean ENABLE_APRILTAG_AUTO_ALIGN = true; // A toggles yaw-only alignment to the closest outer tag
+        public static boolean ENABLE_APRILTAG_AUTO_ALIGN = false; // Disabled for now. true = A toggles yaw alignment
         public static double ALIGN_YAW_KP = 0.03;
         public static double ALIGN_MIN_TURN = 0.10;
         public static double ALIGN_MAX_TURN = 0.50;
@@ -269,10 +275,24 @@ public class robertadev extends LinearOpMode {
         // Off 0.0 | Red 0.277 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
         public static double RGB_LIGHT_POSITION = 0.555;       // Preset servo position for electric blue indicator color (#4BB4CB)
         public static long ALLIANCE_SHOW_DURATION_MS = 1500;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
-        public static long INIT_BLINK_INTERVAL_MS = 1000;      // Quick blink interval in ms for blue light during init
-        public static long TELEOP_BLINK_INTERVAL_MS = 2000;    // Blink interval in ms for blue light during normal TeleOp
-        public static double END_GAME_PARK_WARNING_SEC = 5.0;  // Seconds before end of match (120s total) to trigger park warning light cycle
-        public static long PARK_WARNING_STROBE_MS = 70;        // Strobe color cycle step interval in ms for park alert
+
+        // =====================================================================
+        // 6B. STATUS LIGHT TIMING (milliseconds)
+        // =====================================================================
+        // OFF = 0 means solid on. ON = 0 (with OFF above 0) means dark.
+        public static long INIT_ON_MS = 1000;                  // Idle blink during INIT
+        public static long INIT_OFF_MS = 1000;
+        public static long TELEOP_ON_MS = 2000;                // Idle blink during TeleOp
+        public static long TELEOP_OFF_MS = 2000;
+        public static long READY_ON_MS = 100;                  // Quick green "up to speed" blink
+        public static long READY_OFF_MS = 100;
+        public static double SHOOTER_READY_TOLERANCE_TPS = 50.0; // "Up to speed" = within this of the target velocity
+
+        // ---------- End-of-match park warning (disabled for now) ----------
+        public static boolean PARK_WARNING_ENABLED = false;
+        public static double END_GAME_PARK_WARNING_SEC = 5.0;  // Seconds before end of match (120s total)
+        public static long PARK_ON_MS = 70;                    // Each flash is the next color
+        public static long PARK_OFF_MS = 0;
 
         // =====================================================================
         // 7. HARDWARE CONFIGURATION NAMES (ROBOT CONFIG)
@@ -339,6 +359,7 @@ public class robertadev extends LinearOpMode {
     // ---------- Tuneable Shooter Ramping & Distance State ----------
     private long shooterRampStartMs = 0;
     private double currentShooterVelocity = 0.0;
+    private double shooterGoalVelocity = 0.0; // Full target before ramping, used for "up to speed"
     private double latestTargetDistanceIn = 0.0; // Live camera-to-selected-tag 3D range
 
     // ---------- Shooter tag-loss grace state ----------
@@ -630,6 +651,13 @@ public class robertadev extends LinearOpMode {
         return Math.max(1L, ms);
     }
 
+    /** True during the "on" part of an on/off blink cycle. */
+    private static boolean isBlinkOn(long now, long onMs, long offMs) {
+        if (offMs <= 0) return true;
+        if (onMs <= 0) return false;
+        return now % (onMs + offMs) < onMs;
+    }
+
     private void setIndicatorLightPosition(double position) {
         if (rgbLight == null) return;
 
@@ -640,63 +668,75 @@ public class robertadev extends LinearOpMode {
         }
     }
 
-    /**
-     * Updates indicator light during INIT phase:
-     * - Displays selected alliance color (Solid Red or Solid Blue) for a short period
-     *   whenever alliance selection is initialized or toggled.
-     * - Otherwise, displays a quick blinking blue color.
-     */
+    private void blinkLight(long now, double color, long onMs, long offMs) {
+        setIndicatorLightPosition(isBlinkOn(now, onMs, offMs) ? color : COLOR_OFF_POS);
+    }
+
+    private double idleColor() {
+        return Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
+    }
+
+    /** True while R2 is held and the shooter is within tolerance of its target velocity. */
+    private boolean isShooterUpToSpeed() {
+        if (shooter == null || shooterGoalVelocity <= 0.0) return false;
+        return Math.abs(shooter.getVelocity() - shooterGoalVelocity) <= Config.SHOOTER_READY_TOLERANCE_TPS;
+    }
+
+    /** True while the feeder gate is commanded up (position 2). */
+    private boolean isGateUp() {
+        return Config.SERVO_ENABLED && (gateLeft != null || gateRight != null) && !servoStatePos1;
+    }
+
+    /** INIT: show alliance color after a change, otherwise idle blink. */
     private void updateInitIndicatorLight(long now) {
         if (rgbLight == null) return;
 
         if (now - allianceShowStartMs < Config.ALLIANCE_SHOW_DURATION_MS) {
-            double allianceColor = Config.RED_ALLIANCE ? COLOR_RED_POS : COLOR_BLUE_POS;
-            setIndicatorLightPosition(allianceColor);
+            setIndicatorLightPosition(Config.RED_ALLIANCE ? COLOR_RED_POS : COLOR_BLUE_POS);
         } else {
-            boolean blinkOn = ((now / safeInterval(Config.INIT_BLINK_INTERVAL_MS)) % 2) == 0;
-            double blueColor = Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
-            setIndicatorLightPosition(blinkOn ? blueColor : COLOR_OFF_POS);
+            blinkLight(now, idleColor(), Config.INIT_ON_MS, Config.INIT_OFF_MS);
         }
     }
 
-    /**
-     * Updates indicator light during TeleOp phase:
-     * 1. At set time before end of match: eyecatching rapid color cycle to alert driver to park.
-     * 2. Auto-align active: smooth transition from Red (0% aligned) through Orange/Yellow to Green (100% aligned).
-     * 3. Otherwise: blinks solid blue color.
-     */
+    /** TeleOp priority: park warning, auto-align, gate up, up to speed, idle. */
     private void updateTeleOpIndicatorLight(long now, double matchTimeRemainingSec, TagView tagView) {
         if (rgbLight == null) return;
 
-        // 1. End of match park alert
-        if (matchTimeRemainingSec <= Config.END_GAME_PARK_WARNING_SEC && matchTimeRemainingSec >= -10.0) {
-            int colorIndex = (int) ((now / safeInterval(Config.PARK_WARNING_STROBE_MS)) % PARK_WARNING_COLORS.length);
-            setIndicatorLightPosition(PARK_WARNING_COLORS[colorIndex]);
+        // 1. End-of-match park warning (off unless PARK_WARNING_ENABLED)
+        if (Config.PARK_WARNING_ENABLED && matchTimeRemainingSec <= Config.END_GAME_PARK_WARNING_SEC
+                && matchTimeRemainingSec >= -10.0) {
+            long cycleMs = safeInterval(Config.PARK_ON_MS + Config.PARK_OFF_MS);
+            int colorIndex = (int) ((now / cycleMs) % PARK_WARNING_COLORS.length);
+            blinkLight(now, PARK_WARNING_COLORS[colorIndex], Config.PARK_ON_MS, Config.PARK_OFF_MS);
             return;
         }
 
-        // 2. Auto-align to outer tag color transition (Red -> Orange -> Yellow -> Green)
+        // 2. Auto-align: red -> green (only reachable if ENABLE_APRILTAG_AUTO_ALIGN is true)
         if (autoAlignActive) {
             double progress = 0.0;
             if (tagView != null && alignTagSeen) {
-                double effectiveYawErrDeg = Math.abs(tagView.yawErrorDeg);
-
-                double maxErr = Math.max(Config.ALIGN_YAW_TOLERANCE_DEG + 0.1, Config.ALIGN_LIGHT_MAX_ERROR_DEG);
                 double minErr = Config.ALIGN_YAW_TOLERANCE_DEG;
-
-                // 0.0 when error >= maxErr (Red), 1.0 when error <= minErr (Green)
-                progress = 1.0 - clip((effectiveYawErrDeg - minErr) / (maxErr - minErr), 0.0, 1.0);
+                double maxErr = Math.max(minErr + 0.1, Config.ALIGN_LIGHT_MAX_ERROR_DEG);
+                progress = 1.0 - clip((Math.abs(tagView.yawErrorDeg) - minErr) / (maxErr - minErr), 0.0, 1.0);
             }
-
-            double alignColorPos = COLOR_RED_POS + progress * (COLOR_GREEN_POS - COLOR_RED_POS);
-            setIndicatorLightPosition(alignColorPos);
+            setIndicatorLightPosition(COLOR_RED_POS + progress * (COLOR_GREEN_POS - COLOR_RED_POS));
             return;
         }
 
-        // 3. Normal driving mode: blinking blue
-        boolean blinkOn = ((now / safeInterval(Config.TELEOP_BLINK_INTERVAL_MS)) % 2) == 0;
-        double blueColor = Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
-        setIndicatorLightPosition(blinkOn ? blueColor : COLOR_OFF_POS);
+        // 3. Gate up: solid green
+        if (isGateUp()) {
+            setIndicatorLightPosition(COLOR_GREEN_POS);
+            return;
+        }
+
+        // 4. Shooter up to speed: quick green blink
+        if (isShooterUpToSpeed()) {
+            blinkLight(now, COLOR_GREEN_POS, Config.READY_ON_MS, Config.READY_OFF_MS);
+            return;
+        }
+
+        // 5. Idle
+        blinkLight(now, idleColor(), Config.TELEOP_ON_MS, Config.TELEOP_OFF_MS);
     }
 
     private DcMotor getDriveMotor(String name) {
@@ -1613,6 +1653,8 @@ public class robertadev extends LinearOpMode {
             shooterTagState = lastShooterTagSeenMs > 0L ? "TAG LOST - SHOOTER OFF" : "WAITING FOR TAG";
         }
 
+        shooterGoalVelocity = Double.isFinite(requestedVelocity) ? Math.max(0.0, requestedVelocity) : 0.0;
+
         if (requestedVelocity > 0.0) {
             if (shooterRampStartMs == 0L) shooterRampStartMs = now;
             double rampFraction = Config.SHOOTER_RAMP_UP_MS > 0
@@ -1908,7 +1950,7 @@ public class robertadev extends LinearOpMode {
         telemetry.addLine("--- CONTROLS ---");
         telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (interpolated distance velocity)");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A] Yaw-align to closest outer tag | [Circle/B] Flower Position 3");
+        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config) | [Circle/B] Flower Position 3");
         telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 (unless R1 is held)");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
         telemetry.addLine("Any drive-stick deflection gives the driver exclusive control; hold runs only at neutral.");
@@ -1980,6 +2022,7 @@ public class robertadev extends LinearOpMode {
                 currentShooterVelocity, actualVel, latestTargetDistanceIn, calculatedVelocity)
                 : "NOT FOUND (Name: '" + Config.SHOOTER_NAME + "')");
         telemetry.addData("Shooter Tag State", shooterTagState);
+        telemetry.addData("Shooter Up To Speed", isShooterUpToSpeed() ? "YES" : "NO");
         telemetry.addData("Shooter Distance Mode", Config.SHOOTER_DISTANCE_CONTROL_ENABLED
                 ? "INTERPOLATED / CLAMPED" : String.format(Locale.US, "FIXED %.0f t/s", Config.SHOOTER_MANUAL_VELOCITY));
         telemetry.addData("Feeder Gates", (gateLeft != null || gateRight != null)
