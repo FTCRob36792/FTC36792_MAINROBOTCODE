@@ -46,8 +46,8 @@ public class bluebagel extends OpMode {
 
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
-    private final Pose start = poseFactory.of(57.8273, 8.6852, 90);
-    private final Pose path1 = poseFactory.of(8.6049, 96.8713, 180);
+    private final Pose start = poseFactory.of(57.8273, 8.6852, 270);
+    private final Pose path1 = poseFactory.of(12.7163, 96.6429, 270);
     private final Pose path1Control1 = poseFactory.of(20.5126, 26.617, 0);
 
     public Path path1() {
@@ -76,8 +76,8 @@ public class bluebagel extends OpMode {
 
     private Command autoRoutine() {
         return sequential(
-                shoot(),                          // 1. shoot first
-                follow(follower, path1())    // 2. then drive the path
+                shoot(),                      // 1. shoot first
+                follow(follower, path1())     // 2. then drive the path
         );
     }
 
@@ -119,6 +119,8 @@ public class bluebagel extends OpMode {
         telemetry.addData("Y", follower.pose().y());
         telemetry.addData("Heading", Math.toDegrees(follower.pose().heading()));
         telemetry.addData("Shooter vel", shooter.getVelocity());
+        telemetry.addData("Follower mode", follower.mode());
+
         telemetry.update();
     }
 

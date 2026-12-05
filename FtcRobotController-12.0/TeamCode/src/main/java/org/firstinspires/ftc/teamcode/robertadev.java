@@ -10,6 +10,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 
@@ -87,6 +88,8 @@ public class robertadev extends LinearOpMode {
         // =====================================================================
         // 1. SHOOTER & FEEDER SUBSYSTEM
         // =====================================================================
+
+        public static boolean AUTO_GATE_ENABLED = false;
 
         // ---------- Shooter motor control ----------
         public static boolean SHOOTER_ENABLED = true;
@@ -283,7 +286,7 @@ public class robertadev extends LinearOpMode {
         // MEASURE THESE. Wrong pod offsets make rotation look like X/Y movement, which can make the
         // position hold run away when the robot is pushed hard enough to spin.
         public static double PINPOINT_X_POD_OFFSET_IN = -0.8373453485684133; // Pedro Pathing tuner value, inches; left is positive -1.0028966
-        public static double PINPOINT_Y_POD_OFFSET_IN = 137.908676027313;  // Pedro Pathing tuner value, inches; forward is positive
+        public static double PINPOINT_Y_POD_OFFSET_IN = 137.908676027313;  // Pedro  Pathing tuner value, inches; forward is positive
         public static boolean REVERSE_X_ENCODER = true;       // Reverse X pod encoder counting direction
         public static boolean REVERSE_Y_ENCODER = true;       // Reverse Y pod encoder counting direction
         // Off 0.0 | Red 0.285 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
@@ -334,6 +337,25 @@ public class robertadev extends LinearOpMode {
     }
 
     // ---------- Hardware Devices ----------
+
+    private void updateAutoGate(long now) {
+        boolean r2 = gamepad1.right_trigger > Config.TRIGGER_THRESHOLD;
+        if (!r2) {
+            if (autoGateFired) {          // R2 released: lower the gate
+                servoStatePos1 = true;
+                servoTimerActive = false;
+                servoPos2StartMs = 0;
+                autoGateFired = false;
+            }
+            return;
+        }
+        if (Config.AUTO_GATE_ENABLED && !autoGateFired
+                && servoStatePos1 && isShooterUpToSpeed()) {
+            servoStatePos1 = false;       // raise gate
+            servoTimerActive = false;     // no 2.5 s timer, stays up while R2 is held
+            autoGateFired = true;
+        }
+    }
     private DcMotor frontLeft, frontRight, backLeft, backRight;
     private DcMotor intake;
     private DcMotorEx shooter;
@@ -354,6 +376,8 @@ public class robertadev extends LinearOpMode {
     private long intakeAgitateStartMs = 0L; // 0 = not agitating
     private int intakeAgitateStartTicks = 0;
     private boolean intakeAgitateOutDone = false;
+
+    private boolean shooterRumbling = false;
 
     // ---------- Tuneable Servo State & Speed Ramping ----------
     private double targetServoAngleDeg = 0.0;
@@ -466,6 +490,8 @@ public class robertadev extends LinearOpMode {
     private double lastAppliedBR = 0.0;
 
     // ---------- OpMode State Variables ----------
+
+    private boolean autoGateFired = false;
     private boolean autoAlignActive = false;
     private boolean previousA = false, previousB = false, previousY = false, previousX = false;
     private boolean previousOptions = false, previousInitX = false, previousDpadLeft = false;
@@ -617,6 +643,10 @@ public class robertadev extends LinearOpMode {
             TagView tagView = readAprilTags();
             runShooter(now, tagView);
 
+            updateAutoGate(now);
+
+            updateShooterRumble();
+
             double matchTimeRemainingSec = 120.0 - ((now - teleOpStartMs) / 1000.0);
             updateTeleOpIndicatorLight(now, matchTimeRemainingSec, tagView);
 
@@ -636,6 +666,8 @@ public class robertadev extends LinearOpMode {
             updateTelemetry(robotX, robotY, robotHeadingDeg, tagView);
             idle();
         }
+
+        gamepad1.stopRumble();
 
         // ---------- SHUTDOWN ----------
         stopDrive();
@@ -677,6 +709,17 @@ public class robertadev extends LinearOpMode {
         if (offMs <= 0) return true;
         if (onMs <= 0) return false;
         return now % (onMs + offMs) < onMs;
+    }
+
+    private void updateShooterRumble() {
+        boolean ready = isShooterUpToSpeed();
+        if (ready && !shooterRumbling) {
+            gamepad1.rumble(1.0, 1.0, Gamepad.RUMBLE_DURATION_CONTINUOUS);
+            shooterRumbling = true;
+        } else if (!ready && shooterRumbling) {
+            gamepad1.stopRumble();
+            shooterRumbling = false;
+        }
     }
 
     private void setIndicatorLightPosition(double position) {
@@ -2124,6 +2167,8 @@ public class robertadev extends LinearOpMode {
         telemetry.addData("Tag Debug", tagDebug);
         telemetry.addData("Align Debug", alignDebug);
         telemetry.update();
+
+
     }
 
     // =====================================================================
