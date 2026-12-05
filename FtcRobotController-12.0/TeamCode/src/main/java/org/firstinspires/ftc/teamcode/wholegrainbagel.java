@@ -22,7 +22,7 @@ import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
-@Autonomous(name = "Whole Grain Bagel")
+@Autonomous(name = "Banana Bagel")
 public class wholegrainbagel extends OpMode {
 
     // ---------------- Shooter settings (same as TeleOp) ----------------

@@ -12,6 +12,7 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.hardware.Gamepad;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
@@ -100,6 +101,8 @@ public class robertadev extends LinearOpMode {
         public static double SHOOTER_MANUAL_VELOCITY = 1800.0; // Used only when distance control is disabled
         public static long SHOOTER_RAMP_UP_MS = 0;              // 0 = command full target immediately
 
+        public static boolean FLOWER_AGITATE_ENABLED = false;
+
         // ---------- Distance-to-velocity calibration (encoder ticks/second) ----------
         // Linear interpolation is used between these three measured points.
         // Values outside the measured distance range clamp to the nearest endpoint.
@@ -147,7 +150,7 @@ public class robertadev extends LinearOpMode {
         // calibrate against the actual linkage and keep the servo away from mechanical end stops.
         public static double FLOWER_POSITION_1 = 0.35;        // D-pad UP
         public static double FLOWER_POSITION_2 = 0.0;         // D-pad DOWN (low position)
-        public static double FLOWER_POSITION_3 = 0.10;        // Circle / B (only if intake agitate is disabled)
+        public static double FLOWER_POSITION_3 = 0.07;        // Circle / B (only if intake agitate is disabled)
 
         // Software travel limits applied to the final servo output, after optional reversal.
         public static double FLOWER_MIN_POSITION = 0.00;      // Lowest allowed output position
@@ -165,7 +168,6 @@ public class robertadev extends LinearOpMode {
         public static double FLOWER_WRITE_DEADBAND = 0.001;    // Minimum output change before another setPosition() call
 
         // ---------- Flower agitate (hold D-pad Right while at Position 2) ----------
-        public static boolean FLOWER_AGITATE_ENABLED = true;   // Master on/off for flower agitate
         public static double FLOWER_AGITATE_DEG = 10.0;        // How far above the low position it moves
         public static double FLOWER_SERVO_RANGE_DEG = 300.0;   // Full travel of the flower servo
         public static long FLOWER_AGITATE_INTERVAL_MS = 150;   // Time up, then the same time down
@@ -464,6 +466,8 @@ public class robertadev extends LinearOpMode {
 
     // ---------- OpMode State Variables ----------
     private boolean previousB = false, previousY = false, previousX = false;
+    private boolean rumbling = false;
+    private boolean previousDpadRight = false;
     private boolean previousOptions = false, previousInitX = false, previousDpadLeft = false;
     private boolean previousDpadUp = false, previousDpadDown = false;
 
@@ -594,6 +598,7 @@ public class robertadev extends LinearOpMode {
         // Treat any button still held when START is pressed as "already pressed" so a held
         // Square / Triangle / Options does not fire as a fresh press on the first loop.
         syncButtonStates();
+        previousDpadRight = gamepad1.dpad_right;
 
         long teleOpStartMs = System.currentTimeMillis();
 
@@ -623,7 +628,7 @@ public class robertadev extends LinearOpMode {
             // One Limelight read per loop, shared by the shooter and tag align.
             TagView tagView = readLimelight();
             runShooter(now, tagView);
-
+            updateShooterRumble();
             double matchTimeRemainingSec = 120.0 - ((now - teleOpStartMs) / 1000.0);
             updateTeleOpIndicatorLight(now, matchTimeRemainingSec);
 
@@ -649,11 +654,14 @@ public class robertadev extends LinearOpMode {
         }
 
         // ---------- SHUTDOWN ----------
+        gamepad1.stopRumble();
+
         stopDrive();
         if (intake != null) intake.setPower(0.0);
         if (shooter != null) shooter.setPower(0.0);
         if (limelight != null) limelight.stop();
     }
+
 
     // =====================================================================
     // SETUP
@@ -714,6 +722,18 @@ public class robertadev extends LinearOpMode {
         return Math.abs(shooter.getVelocity() - shooterGoalVelocity) <= Config.SHOOTER_READY_TOLERANCE_TPS;
     }
 
+    /** Rumble while R2 is held and the shooter is up to speed. */
+    private void updateShooterRumble() {
+        boolean atSpeed = isShooterUpToSpeed();
+        if (atSpeed && !rumbling) {
+            gamepad1.rumble(1.0, 1.0, Gamepad.RUMBLE_DURATION_CONTINUOUS);
+            rumbling = true;
+        } else if (!atSpeed && rumbling) {
+            gamepad1.stopRumble();
+            rumbling = false;
+        }
+    }
+
     /** True while the feeder gate is commanded up (position 2). */
     private boolean isGateUp() {
         return Config.SERVO_ENABLED && (gateLeft != null || gateRight != null) && !servoStatePos1;
@@ -752,6 +772,7 @@ public class robertadev extends LinearOpMode {
         // 3. Shooter up to speed: quick green blink
         if (isShooterUpToSpeed()) {
             blinkLight(now, COLOR_GREEN_POS, Config.READY_ON_MS, Config.READY_OFF_MS);
+
             return;
         }
 
@@ -1220,6 +1241,8 @@ public class robertadev extends LinearOpMode {
         boolean optionsHeld = gamepad1.options || gamepad1.back;
         boolean pressedOptions = optionsHeld && !previousOptions;
 
+        boolean pressedDpadRight = gamepad1.dpad_right && !previousDpadRight;
+
         if (pressedX) {
             // X remains the feeder servo's dedicated two-position toggle.
             servoStatePos1 = !servoStatePos1;
@@ -1243,6 +1266,8 @@ public class robertadev extends LinearOpMode {
                 selectFlowerPreset(1);
             } else if (pressedDpadDown) {
                 selectFlowerPreset(2);
+            } else if (pressedDpadRight) {
+                selectFlowerPreset(3);
             }
         }
 
@@ -1267,6 +1292,7 @@ public class robertadev extends LinearOpMode {
         previousDpadDown = gamepad1.dpad_down;
         previousDpadLeft = gamepad1.dpad_left;
         previousOptions = optionsHeld;
+        previousDpadRight = gamepad1.dpad_right;
     }
 
     /** True for any intentional driver drive command, including the dedicated wheel-test chord. */
@@ -1913,6 +1939,8 @@ public class robertadev extends LinearOpMode {
     // =====================================================================
 
     private void updateInitTelemetry() {
+
+        telemetry.addLine("[D-pad Up/Down/Right] Flower Positions 1/2/3");
         double volts = getBatteryVoltage(System.currentTimeMillis());
         String voltStatus = volts < 11.5 ? "(CRITICAL LOW BATTERY!)" : (volts < 12.0 ? "(LOW BATTERY)" : "(GOOD)");
         LLResult llResult = limelight != null ? limelight.getLatestResult() : null;

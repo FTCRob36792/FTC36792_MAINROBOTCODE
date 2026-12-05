@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.teamcode.BASE.Config;
+@Disabled
 
 @Autonomous(name = "Shoot Only Auto Delay", group = "Competition")
 public class ShootOnlyAutoDelay extends LinearOpMode {
