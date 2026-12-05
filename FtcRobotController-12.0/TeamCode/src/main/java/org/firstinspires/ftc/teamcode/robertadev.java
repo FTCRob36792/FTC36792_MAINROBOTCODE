@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * BIOBUZZ TeleOp (driver controls, Pinpoint hold, distance-interpolated shooter, status light)
+ * BIOBUZZ TeleOp (driver controls, Pinpoint hold, Limelight tx alignment, status light)
  *
  * PS5 DualSense / FTC Gamepad 1 controls (standard FTC button fields):
  *  - Left stick: field-centric mecanum forward/back and strafe
@@ -31,9 +31,9 @@ import java.util.Locale;
  *  - Driver stick input has absolute drivetrain priority and never mixes with hold corrections
  *  - With all drive sticks neutral the robot brakes, then holds its stopped Pinpoint X/Y position and heading
  *  - Each loop selects one DriveCommand and writes the drivetrain exactly once
- *  - Position hold is bypassed while AprilTag alignment is active (alignment is currently disabled)
- *  - Cross (A): yaw-align to outer tag (DISABLED: ENABLE_APRILTAG_AUTO_ALIGN = false)
- *  - Square (X) during INIT: toggle RED / BLUE alliance
+ *  - Cross (A) held: tag align. While the Limelight sees a tag, a tx PID replaces right stick X.
+ *    The left stick still drives. With no tag, right stick X works normally.
+ *  - Square (X) during INIT: toggle RED / BLUE alliance (also switches the Limelight pipeline)
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
  *  - Circle (B) held: intake agitate (quarter turn OUT, then IN while held).
  *    If INTAKE_AGITATE_ENABLED = false, Circle (B) commands Flower servo Position 3 instead
@@ -41,10 +41,15 @@ import java.util.Locale;
  *  - D-pad Right held (without R1): Flower agitate, only from Position 2 (low)
  *  - Triangle (Y) / Options: re-zero field heading
  *  - D-pad Left: toggle field-centric / robot-centric driving
- *  - R1 + D-pad: individual wheel test (takes priority over Flower D-pad commands)
+ *  - R1 + D-pad: individual wheel test (takes priority over tag align and Flower D-pad commands)
  *  - L1: intake OUT (overrides agitate); L2: intake IN
- *  - R2: shooter ON (distance-interpolated encoder velocity from the outer tag)
+ *  - R2: shooter ON (fixed velocity; distance-interpolated only if SHOOTER_DISTANCE_CONTROL_ENABLED)
  *
+ * ---------------------------------------------------------------------------------------
+ * LIMELIGHT
+ *  - The pipelines do all tag filtering and offsets. This code only reads the result.
+ *  - RED alliance uses pipeline 0, BLUE alliance uses pipeline 1 (Config section 3).
+ *  - The alliance is locked when START is pressed.
  * ---------------------------------------------------------------------------------------
  * STATUS LIGHT (TeleOp, highest priority first; timing in Config section 6B)
  *  - Gate up                        -> solid green
@@ -52,8 +57,8 @@ import java.util.Locale;
  *  - Otherwise                      -> idle blue blink
  *  - The end-of-match park warning is off (PARK_WARNING_ENABLED = false).
  * ---------------------------------------------------------------------------------------
- * SHOOTER TAG-LOSS GRACE
- *  - While R2 is held, the shooter follows the range to the closest outer tag.
+ * SHOOTER TAG-LOSS GRACE (only used with distance control enabled)
+ *  - While R2 is held, the shooter follows the range to the Limelight tag.
  *  - If the tag drops out, the last known velocity is held for SHOOTER_TAG_LOST_HOLD_MS.
  *  - If the tag is still lost after that, the shooter is turned off.
  *  - If the tag comes back while R2 is still held, the shooter spins back up automatically.
@@ -98,22 +103,13 @@ public class robertadev extends LinearOpMode {
         // ---------- Distance-to-velocity calibration (encoder ticks/second) ----------
         // Linear interpolation is used between these three measured points.
         // Values outside the measured distance range clamp to the nearest endpoint.
-        // Re-measure these against the OUTER tag you actually shoot from.
+        // Re-measure these against the tag you actually shoot from.
         public static double SHOOTER_DISTANCE_1_IN = 45.0;
         public static double SHOOTER_VELOCITY_1_TPS = 1650.0;
         public static double SHOOTER_DISTANCE_2_IN = 55.0;
         public static double SHOOTER_VELOCITY_2_TPS = 1800.0;
         public static double SHOOTER_DISTANCE_3_IN = 65.0;
         public static double SHOOTER_VELOCITY_3_TPS = 2000.0;
-
-        // ---------- Outer AprilTags used for shooter range and yaw alignment ----------
-        // Two outer tags per alliance. Of the two, whichever is closest to the camera crosshair
-        // is used, so range and alignment stay stable while the robot turns.
-        // -1 disables a slot. (RED = 33 / 34, BLUE = 38 / 45)
-        public static int RED_OUTER_TAG_ID_1 = 33;
-        public static int RED_OUTER_TAG_ID_2 = 34;
-        public static int BLUE_OUTER_TAG_ID_1 = 38;
-        public static int BLUE_OUTER_TAG_ID_2 = 45;
 
         // ---------- Tag-loss grace period (false-loss protection) ----------
         // If the tag drops out while R2 is held, keep the last known velocity for this long.
@@ -236,23 +232,23 @@ public class robertadev extends LinearOpMode {
         public static boolean HOLD_DEBUG_TELEMETRY = true;       // Show hold error/speed/heading numbers (graphable in Dashboard)
 
         // =====================================================================
-        // 3. LIMELIGHT / APRILTAG DISTANCE + YAW ALIGNMENT
+        // 3. LIMELIGHT PIPELINES + TAG ALIGNMENT (tx PID)
         // =====================================================================
-        public static int APRILTAG_PIPELINE = 0;                 // Limelight pipeline index
+        // Tag filtering and offsets are configured in the Limelight pipelines, not here.
+        public static int RED_PIPELINE = 0;                      // Limelight pipeline for RED alliance
+        public static int BLUE_PIPELINE = 1;                     // Limelight pipeline for BLUE alliance
         public static long LIMELIGHT_MAX_RESULT_AGE_MS = 500;    // Reject stale camera results
-        public static double LIMELIGHT_YAW_OFFSET_DEG = 0.0;     // Correct camera-to-robot yaw mounting offset (subtracted from tx)
 
-        public static boolean ENABLE_APRILTAG_AUTO_ALIGN = false; // Disabled for now. true = A toggles yaw alignment
-        public static double ALIGN_YAW_KP = 0.03;
-        public static double ALIGN_MIN_TURN = 0.10;
-        public static double ALIGN_MAX_TURN = 0.50;
-        public static double ALIGN_YAW_TOLERANCE_DEG = 5.0;
-        public static long ALIGN_TIMEOUT_MS = 6000;
-        public static double ALIGN_LIGHT_MAX_ERROR_DEG = 15.0;   // Yaw error in degrees corresponding to Red (0% aligned)
-        // Flip this if the robot turns AWAY from the tag when A is pressed. (Test with wheels off the ground first.)
-        public static boolean ALIGN_REVERSE_TURN = false;
-        // If the tag drops out during alignment, stand still this long before giving up. 0 = cancel immediately.
-        public static long ALIGN_TAG_LOST_GRACE_MS = 500;
+        // ---------- Hold Cross (A): PID on tx replaces right stick X ----------
+        public static boolean ALIGN_ENABLED = true;              // Master on/off for tag align
+        public static double ALIGN_KP = 0.2;                    // Turn power per degree of tx
+        public static double ALIGN_KI = 0.2;                     // Turn power per degree-second of tx
+        public static double ALIGN_KD = 0.2;                     // Turn power per deg/sec of tx change (damping)
+        public static double ALIGN_I_MAX = 0.3;                 // Cap on the turn power the I term can add
+        public static double ALIGN_MIN_TURN = 0.10;              // Floor on the P term (overcomes friction)
+        public static double ALIGN_MAX_TURN = 0.50;              // Cap on total turn power
+        public static double ALIGN_TOLERANCE_DEG = 5.0;          // No turning when |tx| is inside this
+        public static boolean ALIGN_INVERT_TX = false;           // Flip if the robot turns AWAY from the tag (negates Limelight tx)
 
         // =====================================================================
         // 4. DRIVETRAIN & FIELD-CENTRIC DRIVING
@@ -381,7 +377,7 @@ public class robertadev extends LinearOpMode {
     private long shooterRampStartMs = 0;
     private double currentShooterVelocity = 0.0;
     private double shooterGoalVelocity = 0.0; // Full target before ramping, used for "up to speed"
-    private double latestTargetDistanceIn = 0.0; // Live camera-to-selected-tag 3D range
+    private double latestTargetDistanceIn = 0.0; // Live camera-to-tag 3D range
 
     // ---------- Shooter tag-loss grace state ----------
     private double lastTagShooterVelocity = 0.0; // Last velocity commanded from a valid tag reading
@@ -411,7 +407,8 @@ public class robertadev extends LinearOpMode {
 
     // ---------- Drivetrain ownership ----------
     // Routines only create commands. applyDriveCommand() is the sole drivetrain writer in the main loop.
-    private enum DriveOwner { DRIVER, WHEEL_TEST, APRILTAG_ALIGN, HOLD_SETTLE, POSITION_HOLD, STOPPED }
+    // TAG_ALIGN = driver's left stick for translation, tx PID for turn.
+    private enum DriveOwner { DRIVER, WHEEL_TEST, TAG_ALIGN, HOLD_SETTLE, POSITION_HOLD, STOPPED }
     private DriveOwner currentDriveOwner = DriveOwner.STOPPED;
 
     private static final class DriveCommand {
@@ -466,15 +463,14 @@ public class robertadev extends LinearOpMode {
     private double lastAppliedBR = 0.0;
 
     // ---------- OpMode State Variables ----------
-    private boolean autoAlignActive = false;
-    private boolean previousA = false, previousB = false, previousY = false, previousX = false;
+    private boolean previousB = false, previousY = false, previousX = false;
     private boolean previousOptions = false, previousInitX = false, previousDpadLeft = false;
     private boolean previousDpadUp = false, previousDpadDown = false;
 
     private double fieldHeadingOffsetDeg = 0.0;
 
     // ---------- Position / heading hold state ----------
-    // OFF      : hold not engaged (driver or an assist owns the drivetrain)
+    // OFF      : hold not engaged (driver or tag align owns the drivetrain)
     // SETTLING : sticks are neutral; brake until the robot has stopped, then latch the target
     // HOLDING  : target latched; PD correction active
     private enum HoldPhase { OFF, SETTLING, HOLDING }
@@ -496,15 +492,25 @@ public class robertadev extends LinearOpMode {
 
     private double lastXOffset = Double.NaN, lastYOffset = Double.NaN;
     private boolean lastXEncoderRev = false, lastYEncoderRev = false;
-    private int lastLimelightPipeline = -1;
+
+    // ---------- Limelight pipeline switching ----------
+    private int activeLimelightPipeline = -1; // Last pipeline the Limelight accepted
+    private int attemptedPipeline = -1;
+    private long attemptedPipelineMs = 0L;
+
+    // ---------- Tag align (tx PID) state ----------
+    private double alignIntegral = 0.0;       // tx accumulated over time (degree-seconds)
+    private double alignDerivative = 0.0;     // tx rate (deg/s), updated once per new camera frame
+    private double alignLastTxDeg = 0.0;
+    private double alignLastFrameStamp = 0.0;
+    private long alignLastFrameNs = 0L;       // 0 = no previous frame
+    private long alignLastLoopNs = 0L;        // 0 = no previous loop
+    private double alignTurnCmd = 0.0;
+    private String alignStatus = "OFF";
 
     private String assistStatus = "READY";
     private long statusHoldUntilMs = 0;
     private String tagDebug = "";
-    private boolean alignTagSeen = false;
-    private long lastAlignTagSeenMs = 0L;
-    private long alignStartMs = 0;
-    private String alignDebug = "";
 
     private boolean lockedRed = true;
     private boolean lastInitRedAlliance = true;
@@ -528,9 +534,8 @@ public class robertadev extends LinearOpMode {
 
         if (limelight != null) {
             limelight.setPollRateHz(100);
-            limelight.pipelineSwitch(Config.APRILTAG_PIPELINE);
+            updateLimelightPipeline(Config.RED_ALLIANCE, System.currentTimeMillis());
             limelight.start();
-            lastLimelightPipeline = Config.APRILTAG_PIPELINE;
         }
 
         telemetry = new MultipleTelemetry(telemetry, FtcDashboard.getInstance().getTelemetry());
@@ -560,7 +565,7 @@ public class robertadev extends LinearOpMode {
             }
 
             updatePinpointConfigIfNeeded();
-            updateLimelightConfigIfNeeded();
+            updateLimelightPipeline(Config.RED_ALLIANCE, now);
             updateShooterPidfIfNeeded();
             updateInitIndicatorLight(now);
             updateCustomServo(now);
@@ -583,9 +588,11 @@ public class robertadev extends LinearOpMode {
         }
 
         lockedRed = Config.RED_ALLIANCE;
+        // Catches an alliance change made right as START was pressed.
+        updateLimelightPipeline(lockedRed, System.currentTimeMillis());
 
         // Treat any button still held when START is pressed as "already pressed" so a held
-        // Square / Cross / Triangle / Options does not fire as a fresh press on the first loop.
+        // Square / Triangle / Options does not fire as a fresh press on the first loop.
         syncButtonStates();
 
         long teleOpStartMs = System.currentTimeMillis();
@@ -595,7 +602,7 @@ public class robertadev extends LinearOpMode {
             long now = System.currentTimeMillis();
 
             updatePinpointConfigIfNeeded();
-            updateLimelightConfigIfNeeded();
+            updateLimelightPipeline(lockedRed, now);
             updateShooterPidfIfNeeded();
             updateCustomServo(now);
             updateFlowerServo(now);
@@ -613,24 +620,28 @@ public class robertadev extends LinearOpMode {
 
             runIntake();
 
-            // Read the closest outer tag of the locked alliance before calculating shooter velocity.
-            TagView tagView = readAprilTags();
+            // One Limelight read per loop, shared by the shooter and tag align.
+            TagView tagView = readLimelight();
             runShooter(now, tagView);
 
             double matchTimeRemainingSec = 120.0 - ((now - teleOpStartMs) / 1000.0);
-            updateTeleOpIndicatorLight(now, matchTimeRemainingSec, tagView);
+            updateTeleOpIndicatorLight(now, matchTimeRemainingSec);
 
             // Select a single owner, then write all four drive motors exactly once this loop.
-            DriveCommand driveCommand = updateDriveControl(robotHeadingDeg, now, tagView);
+            DriveCommand driveCommand = updateDriveControl(robotHeadingDeg, tagView);
             currentDriveOwner = driveCommand.owner;
             applyDriveCommand(driveCommand);
 
-            if ((currentDriveOwner == DriveOwner.DRIVER || currentDriveOwner == DriveOwner.WHEEL_TEST)
-                    && !assistStatus.equals("HEADING RE-ZEROED") && now >= statusHoldUntilMs) {
-                assistStatus = currentDriveOwner == DriveOwner.WHEEL_TEST ? "WHEEL TEST" : "MANUAL DRIVE";
-            } else if (currentDriveOwner == DriveOwner.STOPPED
-                    && !assistStatus.equals("HEADING RE-ZEROED") && now >= statusHoldUntilMs) {
-                assistStatus = "READY";
+            if (!assistStatus.equals("HEADING RE-ZEROED") && now >= statusHoldUntilMs) {
+                if (currentDriveOwner == DriveOwner.DRIVER) {
+                    assistStatus = "MANUAL DRIVE";
+                } else if (currentDriveOwner == DriveOwner.WHEEL_TEST) {
+                    assistStatus = "WHEEL TEST";
+                } else if (currentDriveOwner == DriveOwner.TAG_ALIGN) {
+                    assistStatus = "TAG ALIGN";
+                } else if (currentDriveOwner == DriveOwner.STOPPED) {
+                    assistStatus = "READY";
+                }
             }
 
             updateTelemetry(robotX, robotY, robotHeadingDeg, tagView);
@@ -719,8 +730,8 @@ public class robertadev extends LinearOpMode {
         }
     }
 
-    /** TeleOp priority: park warning, auto-align, gate up, up to speed, idle. */
-    private void updateTeleOpIndicatorLight(long now, double matchTimeRemainingSec, TagView tagView) {
+    /** TeleOp priority: park warning, gate up, up to speed, idle. */
+    private void updateTeleOpIndicatorLight(long now, double matchTimeRemainingSec) {
         if (rgbLight == null) return;
 
         // 1. End-of-match park warning (off unless PARK_WARNING_ENABLED)
@@ -732,31 +743,19 @@ public class robertadev extends LinearOpMode {
             return;
         }
 
-        // 2. Auto-align: red -> green (only reachable if ENABLE_APRILTAG_AUTO_ALIGN is true)
-        if (autoAlignActive) {
-            double progress = 0.0;
-            if (tagView != null && alignTagSeen) {
-                double minErr = Config.ALIGN_YAW_TOLERANCE_DEG;
-                double maxErr = Math.max(minErr + 0.1, Config.ALIGN_LIGHT_MAX_ERROR_DEG);
-                progress = 1.0 - clip((Math.abs(tagView.yawErrorDeg) - minErr) / (maxErr - minErr), 0.0, 1.0);
-            }
-            setIndicatorLightPosition(COLOR_RED_POS + progress * (COLOR_GREEN_POS - COLOR_RED_POS));
-            return;
-        }
-
-        // 3. Gate up: solid green
+        // 2. Gate up: solid green
         if (isGateUp()) {
             setIndicatorLightPosition(COLOR_GREEN_POS);
             return;
         }
 
-        // 4. Shooter up to speed: quick green blink
+        // 3. Shooter up to speed: quick green blink
         if (isShooterUpToSpeed()) {
             blinkLight(now, COLOR_GREEN_POS, Config.READY_ON_MS, Config.READY_OFF_MS);
             return;
         }
 
-        // 5. Idle
+        // 4. Idle
         blinkLight(now, idleColor(), Config.TELEOP_ON_MS, Config.TELEOP_OFF_MS);
     }
 
@@ -947,12 +946,24 @@ public class robertadev extends LinearOpMode {
         }
     }
 
-    private void updateLimelightConfigIfNeeded() {
+    private static int pipelineFor(boolean redAlliance) {
+        return redAlliance ? Config.RED_PIPELINE : Config.BLUE_PIPELINE;
+    }
+
+    /**
+     * Switches the Limelight to the alliance's pipeline, only when it needs to change.
+     * A failed switch is retried once per second; a new alliance choice is sent immediately.
+     */
+    private void updateLimelightPipeline(boolean redAlliance, long now) {
         if (limelight == null) return;
-        if (Config.APRILTAG_PIPELINE != lastLimelightPipeline) {
-            limelight.pipelineSwitch(Config.APRILTAG_PIPELINE);
-            lastLimelightPipeline = Config.APRILTAG_PIPELINE;
-        }
+        int wanted = pipelineFor(redAlliance);
+        if (wanted == activeLimelightPipeline) return;
+        if (wanted == attemptedPipeline && now - attemptedPipelineMs < 1000) return;
+
+        attemptedPipeline = wanted;
+        attemptedPipelineMs = now;
+        // Forget the old pipeline first, so toggling back after a failed switch is sent again.
+        activeLimelightPipeline = limelight.pipelineSwitch(wanted) ? wanted : -1;
     }
 
     /**
@@ -1190,7 +1201,6 @@ public class robertadev extends LinearOpMode {
 
     /** Marks every tracked button as "currently held" so only NEW presses register afterwards. */
     private void syncButtonStates() {
-        previousA = gamepad1.a;
         previousB = gamepad1.b;
         previousY = gamepad1.y;
         previousX = gamepad1.x;
@@ -1200,8 +1210,8 @@ public class robertadev extends LinearOpMode {
         previousOptions = gamepad1.options || gamepad1.back;
     }
 
+    /** Press-to-trigger buttons. Cross (A) is hold-to-align and is read in updateDriveControl(). */
     private void handleButtons(long now) {
-        boolean pressedA = gamepad1.a && !previousA;
         boolean pressedB = gamepad1.b && !previousB;
         boolean pressedY = gamepad1.y && !previousY;
         boolean pressedX = gamepad1.x && !previousX;
@@ -1209,23 +1219,6 @@ public class robertadev extends LinearOpMode {
         boolean pressedDpadDown = gamepad1.dpad_down && !previousDpadDown;
         boolean optionsHeld = gamepad1.options || gamepad1.back;
         boolean pressedOptions = optionsHeld && !previousOptions;
-
-        if (pressedA) {
-            if (autoAlignActive) {
-                cancelAssist("ALIGN CANCELLED");
-            } else if (!Config.ENABLE_APRILTAG_AUTO_ALIGN) {
-                assistStatus = "ALIGN DISABLED (Config)";
-            } else if (limelight == null) {
-                assistStatus = "NO LIMELIGHT";
-            } else {
-                resetPositionHold();
-                autoAlignActive = true;
-                alignTagSeen = false;
-                lastAlignTagSeenMs = 0L;
-                alignStartMs = now;
-                assistStatus = "LOOKING FOR OUTER TAG (YAW)";
-            }
-        }
 
         if (pressedX) {
             // X remains the feeder servo's dedicated two-position toggle.
@@ -1267,7 +1260,6 @@ public class robertadev extends LinearOpMode {
             assistStatus = Config.FIELD_CENTRIC ? "FIELD-CENTRIC ON" : "ROBOT-CENTRIC ON";
         }
 
-        previousA = gamepad1.a;
         previousB = gamepad1.b;
         previousY = gamepad1.y;
         previousX = gamepad1.x;
@@ -1300,38 +1292,40 @@ public class robertadev extends LinearOpMode {
         return hasManualStickInput() || isWheelTestCommand();
     }
 
-    /** Changes assist state only; it never writes drivetrain power. */
-    private void cancelAssist(String reason) {
-        autoAlignActive = false;
-        resetPositionHold();
-        assistStatus = reason;
-        statusHoldUntilMs = System.currentTimeMillis() + 4000;
-    }
-
     /**
      * STRICT DRIVE OWNERSHIP:
-     * 1) Any driver stick input or wheel-test command owns the drivetrain.
-     * 2) An explicitly activated AprilTag alignment owns it only when driver input is absent.
-     * 3) Pinpoint hold owns it only when driver input and alignment are both absent.
-     * 4) Otherwise command zero.
+     * 1) The wheel-test chord.
+     * 2) Cross (A) held with a tag visible: left stick translates, tx PID replaces right stick X.
+     * 3) Driver sticks.
+     * 4) Pinpoint hold.
+     * 5) Otherwise command zero.
      *
      * This method does not write motor power. It only returns the one command to apply.
      */
-    private DriveCommand updateDriveControl(double robotHeadingDeg, long now, TagView tagView) {
-        if (hasManualDriveCommand()) {
-            if (autoAlignActive) {
-                autoAlignActive = false;
-                assistStatus = "MANUAL OVERRIDE";
-                statusHoldUntilMs = now + 1000;
-            }
+    private DriveCommand updateDriveControl(double robotHeadingDeg, TagView tagView) {
+        boolean alignRequested = Config.ALIGN_ENABLED && gamepad1.a;
+
+        if (isWheelTestCommand()) {
+            resetAlign(alignRequested ? "SUSPENDED (WHEEL TEST)" : "OFF");
             resetPositionHold();
-            return runManualDrive(robotHeadingDeg);
+            return runWheelTest();
         }
 
-        if (autoAlignActive) {
+        if (alignRequested && tagView != null) {
             resetPositionHold();
-            DriveCommand alignCommand = runAprilTagAlign(tagView, now);
-            return autoAlignActive ? alignCommand : DriveCommand.stop();
+            alignTurnCmd = computeAlignTurn(tagView);
+            alignStatus = alignTurnCmd == 0.0 ? "ALIGNED" : "TURNING TO TAG";
+            return runDriverDrive(DriveOwner.TAG_ALIGN, robotHeadingDeg, alignTurnCmd);
+        }
+
+        resetAlign(!Config.ALIGN_ENABLED ? "DISABLED (CONFIG)"
+                : (alignRequested ? "NO TAG - RIGHT STICK ACTIVE" : "OFF"));
+
+        if (hasManualStickInput()) {
+            resetPositionHold();
+            double stickTurn = Math.abs(gamepad1.right_stick_x) > Config.STICK_DEADZONE
+                    ? gamepad1.right_stick_x : 0.0;
+            return runDriverDrive(DriveOwner.DRIVER, robotHeadingDeg, stickTurn);
         }
 
         if (Config.HOLD_ENABLED && pinpoint != null) {
@@ -1342,24 +1336,22 @@ public class robertadev extends LinearOpMode {
         return DriveCommand.stop();
     }
 
-    /** Manual-only command generation. No hold calculation or hold output is possible here. */
-    private DriveCommand runManualDrive(double robotHeadingDeg) {
-        if (isWheelTestCommand()) {
-            double power = 0.35;
-            double fl = gamepad1.dpad_up ? power : 0.0;
-            double fr = gamepad1.dpad_right ? power : 0.0;
-            double bl = gamepad1.dpad_down ? power : 0.0;
-            double br = gamepad1.dpad_left ? power : 0.0;
-            return new DriveCommand(DriveOwner.WHEEL_TEST, fl, fr, bl, br);
-        }
+    private DriveCommand runWheelTest() {
+        double power = 0.35;
+        double fl = gamepad1.dpad_up ? power : 0.0;
+        double fr = gamepad1.dpad_right ? power : 0.0;
+        double bl = gamepad1.dpad_down ? power : 0.0;
+        double br = gamepad1.dpad_left ? power : 0.0;
+        return new DriveCommand(DriveOwner.WHEEL_TEST, fl, fr, bl, br);
+    }
 
+    /** Left stick translation (field or robot-centric) plus whichever turn value the caller chose. */
+    private DriveCommand runDriverDrive(DriveOwner owner, double robotHeadingDeg, double turn) {
         double stickForward = Math.abs(gamepad1.left_stick_y) > Config.STICK_DEADZONE
                 ? -gamepad1.left_stick_y : 0.0;
         double stickRight = Math.abs(gamepad1.left_stick_x) > Config.STICK_DEADZONE
                 ? gamepad1.left_stick_x : 0.0;
         if (Config.REVERSE_STRAFE_STICK) stickRight = -stickRight;
-        double turn = Math.abs(gamepad1.right_stick_x) > Config.STICK_DEADZONE
-                ? gamepad1.right_stick_x : 0.0;
 
         double forward = stickForward;
         double strafeRight = stickRight;
@@ -1369,8 +1361,78 @@ public class robertadev extends LinearOpMode {
             forward = -stickRight * Math.sin(rel) + stickForward * Math.cos(rel);
         }
 
-        return new DriveCommand(DriveOwner.DRIVER, forward, strafeRight, turn);
+        return new DriveCommand(owner, forward, strafeRight, turn);
     }
+
+    // =====================================================================
+    // TAG ALIGN (tx PID)
+    // =====================================================================
+
+    /**
+     * PID that drives tx to zero. Returns a value in right-stick-X units (+ = clockwise),
+     * so a tag to the right of the crosshair (+tx) turns the robot right.
+     */
+    private double computeAlignTurn(TagView tag) {
+        long nowNs = System.nanoTime();
+        double error = tag.txDeg;
+
+        double loopDtSec = alignLastLoopNs == 0L ? 0.0 : Math.min(0.1, (nowNs - alignLastLoopNs) / 1.0e9);
+        alignLastLoopNs = nowNs;
+
+        // Only differentiate on a new camera frame; repeated frames would read as zero then spike.
+        if (alignLastFrameNs == 0L || tag.frameStamp != alignLastFrameStamp) {
+            if (alignLastFrameNs != 0L) {
+                double frameDtSec = (nowNs - alignLastFrameNs) / 1.0e9;
+                alignDerivative = (frameDtSec > 0.001 && frameDtSec <= 0.25)
+                        ? (error - alignLastTxDeg) / frameDtSec : 0.0;
+            }
+            alignLastTxDeg = error;
+            alignLastFrameStamp = tag.frameStamp;
+            alignLastFrameNs = nowNs;
+        }
+
+        if (Math.abs(error) <= Math.max(0.0, Config.ALIGN_TOLERANCE_DEG)) {
+            alignIntegral = 0.0;
+            return 0.0;
+        }
+
+        double iTerm = 0.0;
+        double ki = Math.max(0.0, Config.ALIGN_KI);
+        if (ki > 0.0) {
+            if (alignIntegral * error < 0.0) alignIntegral = 0.0; // Overshot: drop the windup
+            double limit = Math.max(0.0, Config.ALIGN_I_MAX) / ki;
+            alignIntegral = clip(alignIntegral + error * loopDtSec, -limit, limit);
+            iTerm = ki * alignIntegral;
+        } else {
+            alignIntegral = 0.0;
+        }
+
+        double maxTurn = clip(Config.ALIGN_MAX_TURN, 0.0, 1.0);
+        double minTurn = clip(Config.ALIGN_MIN_TURN, 0.0, maxTurn);
+
+        double pTerm = Math.max(0.0, Config.ALIGN_KP) * error;
+        if (Math.abs(pTerm) < minTurn) pTerm = Math.copySign(minTurn, error);
+
+        double dTerm = Math.max(0.0, Config.ALIGN_KD) * alignDerivative;
+        double turn = clip(pTerm + iTerm + dTerm, -maxTurn, maxTurn);
+        return turn;
+    }
+
+    /** Clears PID memory so the next A press (or reacquired tag) starts fresh. */
+    private void resetAlign(String status) {
+        alignIntegral = 0.0;
+        alignDerivative = 0.0;
+        alignLastTxDeg = 0.0;
+        alignLastFrameStamp = 0.0;
+        alignLastFrameNs = 0L;
+        alignLastLoopNs = 0L;
+        alignTurnCmd = 0.0;
+        alignStatus = status;
+    }
+
+    // =====================================================================
+    // POSITION HOLD
+    // =====================================================================
 
     /**
      * Pose-derived field-frame velocity and turn rate. Updated every loop, even while the driver is
@@ -1415,7 +1477,7 @@ public class robertadev extends LinearOpMode {
 
     /**
      * Position + heading hold. Called only by the drivetrain arbiter, and only when the driver has no
-     * stick input and no assist (AprilTag align) owns the drivetrain.
+     * stick input and tag align does not own the drivetrain.
      *
      *  SETTLING: command zero power (the motors are in BRAKE) until the robot has been still for
      *            HOLD_SETTLE_STILL_MS, then latch the current Pinpoint pose as the target. Latching
@@ -1591,30 +1653,25 @@ public class robertadev extends LinearOpMode {
         holdStatus = "ARMED - WAITING FOR NEUTRAL STICKS";
     }
 
-    /** The only drivetrain output point called during the active main loop. */
-    private void applyDriveCommand(DriveCommand command) {
-        // Last-line safety gate: even if a future caller selects the wrong mode, live driver
-        // input replaces an automatic command before any motor receives power.
-        if (hasManualDriveCommand()) {
-            resetPositionHold();
-            command = runManualDrive(headingDeg());
-            currentDriveOwner = command.owner;
-        }
+    // =====================================================================
+    // DRIVETRAIN OUTPUT
+    // =====================================================================
 
-        if (command == null || command.directWheelPowers) {
-            if (command == null) {
-                setRobotDrive(0.0, 0.0, 0.0);
-            } else {
-                setMotorPowersDirect(command.frontLeftPower, command.frontRightPower,
-                        command.backLeftPower, command.backRightPower);
-            }
+    /**
+     * The only drivetrain output point called during the active main loop.
+     * Ownership is decided entirely in updateDriveControl(); nothing is overridden here.
+     */
+    private void applyDriveCommand(DriveCommand command) {
+        if (command.directWheelPowers) {
+            setMotorPowersDirect(command.frontLeftPower, command.frontRightPower,
+                    command.backLeftPower, command.backRightPower);
             return;
         }
 
         setRobotDrive(command.forward, command.strafeRight, command.turn);
     }
 
-    /** One shared mecanum mixer for manual driving, AprilTag yaw control, and Pinpoint hold. */
+    /** One shared mecanum mixer for manual driving, tag align, and Pinpoint hold. */
     private void setRobotDrive(double forward, double strafeRight, double turn) {
         if (Config.INVERT_FORWARD) {
             forward = -forward;
@@ -1685,8 +1742,8 @@ public class robertadev extends LinearOpMode {
     }
 
     /**
-     * Commands the shooter from the current outer-tag range, with false-loss protection.
-     *
+     * Commands the shooter. With distance control disabled, R2 runs SHOOTER_MANUAL_VELOCITY.
+     * With it enabled:
      *  - Fresh tag reading        -> follow the distance curve and remember that velocity.
      *  - Tag lost, within grace   -> hold the last known velocity.
      *  - Tag lost past the grace  -> shooter off (spins back up if the tag returns while R2 is held).
@@ -1778,184 +1835,77 @@ public class robertadev extends LinearOpMode {
     }
 
     // =====================================================================
-    // OUTER-TAG RANGE READING + YAW ALIGNMENT
+    // LIMELIGHT READING
     // =====================================================================
 
     private static class TagView {
         final int tagId;
-        final double yawErrorDeg;
-        final double distanceIn; // Full 3D camera-lens-to-tag distance
+        final double txDeg;      // Limelight tx with pipeline offsets, negated if ALIGN_INVERT_TX
+        final double distanceIn; // Camera-to-tag 3D range, NaN if there is no 3D pose
+        final double frameStamp; // Changes when the Limelight delivers a new frame
 
-        TagView(int tagId, double yawErrorDeg, double distanceIn) {
+        TagView(int tagId, double txDeg, double distanceIn, double frameStamp) {
             this.tagId = tagId;
-            this.yawErrorDeg = yawErrorDeg;
+            this.txDeg = txDeg;
             this.distanceIn = distanceIn;
+            this.frameStamp = frameStamp;
         }
     }
 
-    private int getOuterTagId1() {
-        return lockedRed ? Config.RED_OUTER_TAG_ID_1 : Config.BLUE_OUTER_TAG_ID_1;
-    }
+    /** Returns the Limelight's current tag, or null when there is no fresh detection. */
+    private TagView readLimelight() {
+        latestTargetDistanceIn = 0.0;
 
-    private int getOuterTagId2() {
-        return lockedRed ? Config.RED_OUTER_TAG_ID_2 : Config.BLUE_OUTER_TAG_ID_2;
-    }
-
-    private boolean isSelectedOuterTag(int id) {
-        return id >= 0 && (id == getOuterTagId1() || id == getOuterTagId2());
-    }
-
-    /**
-     * Reads the outer tags of the locked alliance and returns the one closest to the camera
-     * crosshair (smallest |tx|). Range comes from getTargetPoseCameraSpace(), so the measured
-     * origin is the Limelight camera. Returns null whenever there is no usable fresh reading.
-     */
-    private TagView readAprilTags() {
         if (limelight == null) {
             tagDebug = "NO LIMELIGHT IN ROBOT CONFIG";
-            latestTargetDistanceIn = 0.0;
-            return null;
-        }
-
-        if (getOuterTagId1() < 0 && getOuterTagId2() < 0) {
-            tagDebug = lockedRed
-                    ? "SET RED_OUTER_TAG_ID_1/2 IN CONFIG"
-                    : "SET BLUE_OUTER_TAG_ID_1/2 IN CONFIG";
-            latestTargetDistanceIn = 0.0;
             return null;
         }
 
         LLResult result = limelight.getLatestResult();
         if (result == null) {
             tagDebug = "NO LIMELIGHT RESULT";
-            latestTargetDistanceIn = 0.0;
             return null;
         }
 
-        if (result.getPipelineIndex() != Config.APRILTAG_PIPELINE) {
-            tagDebug = "WRONG PIPELINE: GOT " + result.getPipelineIndex()
-                    + " / EXPECTED " + Config.APRILTAG_PIPELINE;
-            latestTargetDistanceIn = 0.0;
+        // Right after a switch the camera can still report the other alliance's pipeline.
+        int expectedPipeline = pipelineFor(lockedRed);
+        if (result.getPipelineIndex() != expectedPipeline) {
+            tagDebug = "WRONG PIPELINE: GOT " + result.getPipelineIndex() + " / EXPECTED " + expectedPipeline;
             return null;
         }
 
         long resultAgeMs = limelight.getTimeSinceLastUpdate();
         if (resultAgeMs > Config.LIMELIGHT_MAX_RESULT_AGE_MS) {
             tagDebug = "STALE LIMELIGHT RESULT (" + resultAgeMs + " ms)";
-            latestTargetDistanceIn = 0.0;
             return null;
         }
 
-        if (!result.isValid()) {
-            tagDebug = "NO VALID APRILTAG TARGET";
-            latestTargetDistanceIn = 0.0;
+        List<LLResultTypes.FiducialResult> fiducials = result.isValid() ? result.getFiducialResults() : null;
+        double txDeg = Config.ALIGN_INVERT_TX ? -result.getTx() : result.getTx();
+        if (fiducials == null || fiducials.isEmpty() || !Double.isFinite(txDeg)) {
+            tagDebug = "NO TAG DETECTED";
             return null;
         }
 
-        List<LLResultTypes.FiducialResult> fiducials = result.getFiducialResults();
-        if (fiducials == null || fiducials.isEmpty()) {
-            tagDebug = "NO FIDUCIAL RESULTS";
-            latestTargetDistanceIn = 0.0;
-            return null;
-        }
-
-        // Of the allowed outer tags, use the one closest to the crosshair.
-        LLResultTypes.FiducialResult best = null;
-        for (LLResultTypes.FiducialResult fiducial : fiducials) {
-            if (!isSelectedOuterTag(fiducial.getFiducialId())) continue;
-            if (best == null
-                    || Math.abs(fiducial.getTargetXDegrees()) < Math.abs(best.getTargetXDegrees())) {
-                best = fiducial;
-            }
-        }
-
-        if (best == null) {
-            tagDebug = "WAITING FOR OUTER TAG #" + getOuterTagId1() + " / #" + getOuterTagId2();
-            latestTargetDistanceIn = 0.0;
-            return null;
-        }
-
-        int selectedTagId = best.getFiducialId();
+        LLResultTypes.FiducialResult tag = fiducials.get(0);
+        double distanceIn = Double.NaN;
         try {
-            Pose3D cameraSpacePose = best.getTargetPoseCameraSpace();
-            if (cameraSpacePose == null || cameraSpacePose.getPosition() == null) {
-                tagDebug = "TAG #" + selectedTagId + " FOUND, BUT NO 3D CAMERA POSE";
-                latestTargetDistanceIn = 0.0;
-                return null;
+            Pose3D pose = tag.getTargetPoseCameraSpace();
+            if (pose != null && pose.getPosition() != null) {
+                Position p = pose.getPosition().toUnit(DistanceUnit.INCH);
+                double range = Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+                if (Double.isFinite(range) && range > 0.0) {
+                    distanceIn = range;
+                    latestTargetDistanceIn = range;
+                }
             }
-
-            Position p = cameraSpacePose.getPosition().toUnit(DistanceUnit.INCH);
-            double x = p.x;
-            double y = p.y;
-            double z = p.z;
-            double distanceIn = Math.sqrt(x * x + y * y + z * z);
-
-            if (!Double.isFinite(distanceIn) || distanceIn <= 0.0) {
-                tagDebug = "TAG #" + selectedTagId + " HAS INVALID 3D RANGE";
-                latestTargetDistanceIn = 0.0;
-                return null;
-            }
-
-            double yawErrorDeg = best.getTargetXDegrees() - Config.LIMELIGHT_YAW_OFFSET_DEG;
-            latestTargetDistanceIn = distanceIn;
-            tagDebug = String.format(Locale.US,
-                    "TAG #%d | CAMERA RANGE %.2f in | CAM XYZ %.1f, %.1f, %.1f in | TX %+.1f deg",
-                    selectedTagId, distanceIn, x, y, z, yawErrorDeg);
-            return new TagView(selectedTagId, yawErrorDeg, distanceIn);
-        } catch (Exception e) {
-            tagDebug = "ERROR READING TAG #" + selectedTagId + " POSE";
-            latestTargetDistanceIn = 0.0;
-            return null;
-        }
-    }
-
-    /** Yaw-only alignment to the same outer tag the shooter range calculation uses. */
-    private DriveCommand runAprilTagAlign(TagView tag, long now) {
-        if (now - alignStartMs > Config.ALIGN_TIMEOUT_MS) {
-            cancelAssist("ALIGN TIMEOUT");
-            return DriveCommand.stop();
+        } catch (Exception ignored) {
+            // No 3D pose: tx is still usable for alignment.
         }
 
-        if (tag == null) {
-            if (!alignTagSeen) {
-                assistStatus = "WAITING FOR OUTER TAG";
-                if (now - alignStartMs > 3000) cancelAssist("OUTER TAG NOT FOUND");
-            } else if (now - lastAlignTagSeenMs > Math.max(0L, Config.ALIGN_TAG_LOST_GRACE_MS)) {
-                cancelAssist("TAG LOST");
-            } else {
-                // Short dropout: stand still instead of cancelling on a single missed frame.
-                assistStatus = "TAG DROPOUT - HOLDING STILL";
-            }
-            return autoAlignActive
-                    ? new DriveCommand(DriveOwner.APRILTAG_ALIGN, 0.0, 0.0, 0.0)
-                    : DriveCommand.stop();
-        }
-
-        alignTagSeen = true;
-        lastAlignTagSeenMs = now;
-        double yawErrorDeg = tag.yawErrorDeg;
-
-        if (Math.abs(yawErrorDeg) <= Config.ALIGN_YAW_TOLERANCE_DEG) {
-            alignDebug = String.format(Locale.US,
-                    "YAW ALIGNED | TAG #%d | TX %+.1f deg | RANGE %.1f in",
-                    tag.tagId, yawErrorDeg, tag.distanceIn);
-            assistStatus = "ALIGNED TO OUTER TAG #" + tag.tagId;
-            return new DriveCommand(DriveOwner.APRILTAG_ALIGN, 0.0, 0.0, 0.0);
-        }
-
-        double turnSign = Config.ALIGN_REVERSE_TURN ? 1.0 : -1.0;
-        double turn = clip(turnSign * yawErrorDeg * Config.ALIGN_YAW_KP,
-                -Config.ALIGN_MAX_TURN, Config.ALIGN_MAX_TURN);
-        double minTurn = Math.min(Math.max(0.0, Config.ALIGN_MIN_TURN), Config.ALIGN_MAX_TURN);
-        if (Math.abs(turn) < minTurn) {
-            turn = Math.copySign(minTurn, turn == 0.0 ? turnSign * yawErrorDeg : turn);
-        }
-
-        alignDebug = String.format(Locale.US,
-                "YAW ALIGN | TAG #%d | TX %+.1f deg | TURN %+.2f",
-                tag.tagId, yawErrorDeg, turn);
-        assistStatus = "ALIGNING TO OUTER TAG #" + tag.tagId;
-        return new DriveCommand(DriveOwner.APRILTAG_ALIGN, 0.0, 0.0, turn);
+        tagDebug = String.format(Locale.US, "TAG #%d | TX %+.1f deg | RANGE %.1f in",
+                tag.getFiducialId(), txDeg, latestTargetDistanceIn);
+        return new TagView(tag.getFiducialId(), txDeg, distanceIn, result.getTimestamp());
     }
 
     // =====================================================================
@@ -1965,16 +1915,17 @@ public class robertadev extends LinearOpMode {
     private void updateInitTelemetry() {
         double volts = getBatteryVoltage(System.currentTimeMillis());
         String voltStatus = volts < 11.5 ? "(CRITICAL LOW BATTERY!)" : (volts < 12.0 ? "(LOW BATTERY)" : "(GOOD)");
+        LLResult llResult = limelight != null ? limelight.getLatestResult() : null;
 
         telemetry.addLine("=== BIOBUZZ TELEOP (DEBUG) ===");
         telemetry.addData("Battery Voltage", "%.2f V %s", volts, voltStatus);
-        telemetry.addData("Alliance", Config.RED_ALLIANCE ? "RED (cell tags 30-37)" : "BLUE (cell tags 38-45)");
+        telemetry.addData("Alliance", Config.RED_ALLIANCE ? "RED" : "BLUE");
+        telemetry.addData("Limelight pipeline", "want %d | camera reports %s",
+                pipelineFor(Config.RED_ALLIANCE),
+                llResult != null ? String.valueOf(llResult.getPipelineIndex()) : "N/A");
         telemetry.addData("Drive mode", Config.FIELD_CENTRIC ? "FIELD-CENTRIC" : "ROBOT-CENTRIC");
-        telemetry.addData("Outer Tag IDs", "RED #%d/#%d | BLUE #%d/#%d",
-                Config.RED_OUTER_TAG_ID_1, Config.RED_OUTER_TAG_ID_2,
-                Config.BLUE_OUTER_TAG_ID_1, Config.BLUE_OUTER_TAG_ID_2);
         telemetry.addData("Shooter tag-loss hold", "%d ms", Config.SHOOTER_TAG_LOST_HOLD_MS);
-        telemetry.addData("Yaw Align (Cross/A)", Config.ENABLE_APRILTAG_AUTO_ALIGN ? "ENABLED" : "DISABLED");
+        telemetry.addData("Tag Align (Cross/A)", Config.ALIGN_ENABLED ? "ENABLED" : "DISABLED");
         telemetry.addData("Drive motors found", "FL %s | FR %s | BL %s | BR %s",
                 frontLeft != null ? "yes" : "NO", frontRight != null ? "yes" : "NO",
                 backLeft != null ? "yes" : "NO", backRight != null ? "yes" : "NO");
@@ -2022,15 +1973,15 @@ public class robertadev extends LinearOpMode {
                 Config.REVERSE_Y_ENCODER ? "REVERSED" : "FORWARD");
 
         telemetry.addLine("--- CONTROLS ---");
-        telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (interpolated distance velocity)");
+        telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config)");
+        telemetry.addLine("[Cross/A hold] Tag align (replaces right stick X)");
         telemetry.addLine(Config.INTAKE_AGITATE_ENABLED
                 ? "[Circle/B hold] Intake agitate"
                 : "[Circle/B] Flower Position 3");
         telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 | [D-pad Right hold] Flower agitate at Position 2");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
-        telemetry.addLine("Any drive-stick deflection gives the driver exclusive control; hold runs only at neutral.");
+        telemetry.addLine("Any drive-stick deflection releases the position hold; hold runs only at neutral.");
         telemetry.update();
     }
 
@@ -2056,7 +2007,7 @@ public class robertadev extends LinearOpMode {
         telemetry.addData("Drive", !Config.FIELD_CENTRIC ? "ROBOT-CENTRIC"
                 : (pinpoint == null ? "FIELD-CENTRIC (NO PINPOINT - acting robot-centric)" : "FIELD-CENTRIC"));
         telemetry.addData("Heading vs Zero", "%.1f deg", normalizeDegrees(robotHeadingDeg - fieldHeadingOffsetDeg));
-        telemetry.addData("Alliance", "%s", lockedRed ? "RED" : "BLUE");
+        telemetry.addData("Alliance", "%s (pipeline %d)", lockedRed ? "RED" : "BLUE", pipelineFor(lockedRed));
         telemetry.addData("Pose", "X %5.1f | Y %5.1f | H %5.1f deg", robotX, robotY, robotHeadingDeg);
         telemetry.addData("Pinpoint Status / Hz", pinpoint != null
                 ? String.format(Locale.US, "%s / %.0f Hz", pinpoint.getDeviceStatus(), pinpoint.getFrequency())
@@ -2066,7 +2017,7 @@ public class robertadev extends LinearOpMode {
                 Config.REVERSE_Y_ENCODER ? "REVERSED" : "FORWARD");
         String holdLine = !Config.HOLD_ENABLED ? "DISABLED (CONFIG)"
                 : (pinpoint == null ? "UNAVAILABLE (NO PINPOINT)"
-                : (autoAlignActive ? "BYPASSED (APRILTAG ALIGN)"
+                : (currentDriveOwner == DriveOwner.TAG_ALIGN ? "BYPASSED (TAG ALIGN)"
                 : (hasManualDriveCommand() ? "SUSPENDED (DRIVER INPUT)"
                 : holdStatus)));
         telemetry.addData("Position Hold", holdLine);
@@ -2116,13 +2067,11 @@ public class robertadev extends LinearOpMode {
         telemetry.addData("Agitating", "Intake %s | Flower %s",
                 intakeAgitateStartMs != 0L ? "YES" : "NO",
                 flowerAgitating ? "YES" : "NO");
-        telemetry.addData("Outer Tags (alliance)", "#%d / #%d", getOuterTagId1(), getOuterTagId2());
-        telemetry.addData("Tag", tag != null
-                ? String.format(Locale.US, "#%d | camera-to-tag %.2f in | tx %+.1f deg",
-                tag.tagId, tag.distanceIn, tag.yawErrorDeg)
-                : "None");
         telemetry.addData("Tag Debug", tagDebug);
-        telemetry.addData("Align Debug", alignDebug);
+        telemetry.addData("Tag Align", alignStatus);
+        // Plain numbers so FTC Dashboard can graph them while tuning
+        telemetry.addData("align_tx_deg", tag != null ? tag.txDeg : 0.0);
+        telemetry.addData("align_turn", alignTurnCmd);
         telemetry.update();
     }
 

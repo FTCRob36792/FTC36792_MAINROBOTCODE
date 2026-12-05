@@ -1,8 +1,8 @@
 package org.firstinspires.ftc.teamcode;
 
-import static com.pedropathing.api.Paths.*;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.instant;   // CHECK: import path may differ in your Ivy version
+import static com.pedropathing.ivy.commands.Commands.waitUntil;
 import static com.pedropathing.ivy.commands.Commands.waitMs;    // CHECK: import path may differ in your Ivy version
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
@@ -23,12 +23,12 @@ import com.qualcomm.robotcore.hardware.Servo;
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 @Autonomous(name = "Whole Grain Bagel")
-public class bluebagel extends OpMode {
+public class wholegrainbagel extends OpMode {
 
     // ---------------- Shooter settings (same as TeleOp) ----------------
     private static final double SHOOTER_VELOCITY_TPS = 1800.0; // TeleOp SHOOTER_MANUAL_VELOCITY
+    private static final double SHOOTER_VELOCITY_TOLERANCE_TPS = 50.0; // Wait for target +-50 TPS
     private static final double PIDF_P = 100.0, PIDF_I = 0.0, PIDF_D = 0.0, PIDF_F = 15.0;
-    private static final long SPIN_UP_MS = 1500;   // wait for shooter to reach speed
     private static final long FEED_MS = 2500;      // how long the gate stays open (TeleOp SERVO_TIMER_HOLD_MS)
     private static final double INTAKE_IN_POWER = 0.7;
 
@@ -58,7 +58,7 @@ public class bluebagel extends OpMode {
     private Command shoot() {
         return sequential(
                 instant(() -> shooter.setVelocity(SHOOTER_VELOCITY_TPS)), // spin up
-                waitMs(SPIN_UP_MS),
+                waitUntil(() -> Math.abs(shooter.getVelocity() - SHOOTER_VELOCITY_TPS) <= SHOOTER_VELOCITY_TOLERANCE_TPS),
                 instant(() -> {                                           // open gate + feed
                     gateLeft.setPosition(GATE_LEFT_OPEN);
                     gateRight.setPosition(GATE_RIGHT_OPEN);
