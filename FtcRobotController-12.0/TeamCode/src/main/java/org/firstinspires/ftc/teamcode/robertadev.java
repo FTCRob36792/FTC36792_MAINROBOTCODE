@@ -170,7 +170,7 @@ public class robertadev extends LinearOpMode {
         // 2. INTAKE SUBSYSTEM
         // =====================================================================
         public static boolean REVERSE_INTAKE = false;         // Reverse intake motor spinning direction
-        public static double INTAKE_IN_POWER = 0.8;           // Motor power when pulling items IN (Left Trigger)
+        public static double INTAKE_IN_POWER = 0.7;           // Motor power when pulling items IN (Left Trigger)
         public static double INTAKE_OUT_POWER = 0.9;          // Motor power when ejecting items OUT (Left Bumper)
         public static double TRIGGER_THRESHOLD = 0.1;         // Trigger threshold to activate intake / shooter
 
@@ -274,16 +274,16 @@ public class robertadev extends LinearOpMode {
         public static boolean REVERSE_Y_ENCODER = false;       // Reverse Y pod encoder counting direction
         // Off 0.0 | Red 0.277 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
         public static double RGB_LIGHT_POSITION = 0.555;       // Preset servo position for electric blue indicator color (#4BB4CB)
-        public static long ALLIANCE_SHOW_DURATION_MS = 1500;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
+        public static long ALLIANCE_SHOW_DURATION_MS = 2000;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
 
         // =====================================================================
         // 6B. STATUS LIGHT TIMING (milliseconds)
         // =====================================================================
         // OFF = 0 means solid on. ON = 0 (with OFF above 0) means dark.
         public static long INIT_ON_MS = 1000;                  // Idle blink during INIT
-        public static long INIT_OFF_MS = 1000;
+        public static long INIT_OFF_MS = 250;
         public static long TELEOP_ON_MS = 2000;                // Idle blink during TeleOp
-        public static long TELEOP_OFF_MS = 2000;
+        public static long TELEOP_OFF_MS = 1000;
         public static long READY_ON_MS = 100;                  // Quick green "up to speed" blink
         public static long READY_OFF_MS = 100;
         public static double SHOOTER_READY_TOLERANCE_TPS = 50.0; // "Up to speed" = within this of the target velocity
