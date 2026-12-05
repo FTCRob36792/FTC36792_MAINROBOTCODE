@@ -1986,6 +1986,13 @@ public class robertadev extends LinearOpMode {
     }
 
     private void updateTelemetry(double robotX, double robotY, double robotHeadingDeg, TagView tag) {
+        // ---------- Align debug (shown first so no scrolling is needed) ----------
+        telemetry.addData("ALIGN DEBUG", "Cross=%s | enabled=%s | tag=%s | owner=%s",
+                gamepad1.a, Config.ALIGN_ENABLED, tag != null, currentDriveOwner);
+        telemetry.addData("ALIGN STATUS", "%s | tx=%.2f | turn=%.3f",
+                alignStatus, tag != null ? tag.txDeg : 0.0, alignTurnCmd);
+        telemetry.addData("TAG DEBUG", tagDebug);
+
         double volts = getBatteryVoltage(System.currentTimeMillis());
         String voltStatus = volts < 11.5 ? "(CRITICAL LOW BATTERY!)" : (volts < 12.0 ? "(LOW BATTERY)" : "");
 
