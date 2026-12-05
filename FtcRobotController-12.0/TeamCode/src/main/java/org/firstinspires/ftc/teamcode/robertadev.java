@@ -35,10 +35,8 @@ import java.util.Locale;
  *    The left stick still drives. With no tag, right stick X works normally.
  *  - Square (X) during INIT: toggle RED / BLUE alliance (also switches the Limelight pipeline)
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
- *  - Circle (B) held: intake agitate (quarter turn OUT, then IN while held).
- *    If INTAKE_AGITATE_ENABLED = false, Circle (B) commands Flower servo Position 3 instead
- *  - D-pad Up / Down (without R1): command Flower servo Position 1 / Position 2
- *  - D-pad Right held (without R1): Flower agitate, only from Position 2 (low)
+ *  - Circle (B) held: intake agitate (quarter turn OUT, then IN while held)
+ *  - D-pad Up / Down / Right (without R1): command Flower servo Position 1 / Position 2 / Position 3
  *  - Triangle (Y) / Options: re-zero field heading
  *  - D-pad Left: toggle field-centric / robot-centric driving
  *  - R1 + D-pad: individual wheel test (takes priority over tag align and Flower D-pad commands)
@@ -96,7 +94,7 @@ public class robertadev extends LinearOpMode {
         // ---------- Shooter motor control ----------
         public static boolean SHOOTER_ENABLED = true;
         public static boolean REVERSE_SHOOTER = false;
-        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = false;
+        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = true;
         public static double SHOOTER_MANUAL_VELOCITY = 1800.0; // Used only when distance control is disabled
         public static long SHOOTER_RAMP_UP_MS = 0;              // 0 = command full target immediately
 
@@ -147,7 +145,7 @@ public class robertadev extends LinearOpMode {
         // calibrate against the actual linkage and keep the servo away from mechanical end stops.
         public static double FLOWER_POSITION_1 = 0.35;        // D-pad UP
         public static double FLOWER_POSITION_2 = 0.0;         // D-pad DOWN (low position)
-        public static double FLOWER_POSITION_3 = 0.10;        // Circle / B (only if intake agitate is disabled)
+        public static double FLOWER_POSITION_3 = 0.10;        // D-pad RIGHT
 
         // Software travel limits applied to the final servo output, after optional reversal.
         public static double FLOWER_MIN_POSITION = 0.00;      // Lowest allowed output position
@@ -164,8 +162,8 @@ public class robertadev extends LinearOpMode {
         public static double FLOWER_TARGET_TOLERANCE = 0.001;  // Snap to target within this position difference
         public static double FLOWER_WRITE_DEADBAND = 0.001;    // Minimum output change before another setPosition() call
 
-        // ---------- Flower agitate (hold D-pad Right while at Position 2) ----------
-        public static boolean FLOWER_AGITATE_ENABLED = true;   // Master on/off for flower agitate
+        // ---------- Flower agitate ----------
+        public static boolean FLOWER_AGITATE_ENABLED = false;  // Master on/off for flower agitate
         public static double FLOWER_AGITATE_DEG = 10.0;        // How far above the low position it moves
         public static double FLOWER_SERVO_RANGE_DEG = 300.0;   // Full travel of the flower servo
         public static long FLOWER_AGITATE_INTERVAL_MS = 150;   // Time up, then the same time down
@@ -465,7 +463,7 @@ public class robertadev extends LinearOpMode {
     // ---------- OpMode State Variables ----------
     private boolean previousB = false, previousY = false, previousX = false;
     private boolean previousOptions = false, previousInitX = false, previousDpadLeft = false;
-    private boolean previousDpadUp = false, previousDpadDown = false;
+    private boolean previousDpadUp = false, previousDpadDown = false, previousDpadRight = false;
 
     private double fieldHeadingOffsetDeg = 0.0;
 
@@ -553,6 +551,7 @@ public class robertadev extends LinearOpMode {
             previousB = gamepad1.b;
             previousDpadUp = gamepad1.dpad_up;
             previousDpadDown = gamepad1.dpad_down;
+            previousDpadRight = gamepad1.dpad_right;
 
             if (gamepad1.dpad_left && !previousDpadLeft) {
                 Config.FIELD_CENTRIC = !Config.FIELD_CENTRIC;
@@ -1206,17 +1205,18 @@ public class robertadev extends LinearOpMode {
         previousX = gamepad1.x;
         previousDpadUp = gamepad1.dpad_up;
         previousDpadDown = gamepad1.dpad_down;
+        previousDpadRight = gamepad1.dpad_right;
         previousDpadLeft = gamepad1.dpad_left;
         previousOptions = gamepad1.options || gamepad1.back;
     }
 
     /** Press-to-trigger buttons. Cross (A) is hold-to-align and is read in updateDriveControl(). */
     private void handleButtons(long now) {
-        boolean pressedB = gamepad1.b && !previousB;
         boolean pressedY = gamepad1.y && !previousY;
         boolean pressedX = gamepad1.x && !previousX;
         boolean pressedDpadUp = gamepad1.dpad_up && !previousDpadUp;
         boolean pressedDpadDown = gamepad1.dpad_down && !previousDpadDown;
+        boolean pressedDpadRight = gamepad1.dpad_right && !previousDpadRight;
         boolean optionsHeld = gamepad1.options || gamepad1.back;
         boolean pressedOptions = optionsHeld && !previousOptions;
 
@@ -1232,17 +1232,15 @@ public class robertadev extends LinearOpMode {
             }
         }
 
-        // Flower presets: D-pad Up/Down = Positions 1/2.
-        // B = Position 3 only when intake agitate is disabled (otherwise B belongs to the intake).
+        // Flower presets: D-pad Up/Down/Right = Positions 1/2/3.
         // R1 + D-pad remains reserved for the single-wheel test and suppresses Flower commands.
-        if (pressedB && !Config.INTAKE_AGITATE_ENABLED) {
-            selectFlowerPreset(3);
-        }
         if (!gamepad1.right_bumper) {
             if (pressedDpadUp) {
                 selectFlowerPreset(1);
             } else if (pressedDpadDown) {
                 selectFlowerPreset(2);
+            } else if (pressedDpadRight) {
+                selectFlowerPreset(3);
             }
         }
 
@@ -1265,6 +1263,7 @@ public class robertadev extends LinearOpMode {
         previousX = gamepad1.x;
         previousDpadUp = gamepad1.dpad_up;
         previousDpadDown = gamepad1.dpad_down;
+        previousDpadRight = gamepad1.dpad_right;
         previousDpadLeft = gamepad1.dpad_left;
         previousOptions = optionsHeld;
     }
@@ -1976,10 +1975,10 @@ public class robertadev extends LinearOpMode {
         telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
         telemetry.addLine("[Cross/A hold] Tag align (replaces right stick X)");
-        telemetry.addLine(Config.INTAKE_AGITATE_ENABLED
-                ? "[Circle/B hold] Intake agitate"
-                : "[Circle/B] Flower Position 3");
-        telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 | [D-pad Right hold] Flower agitate at Position 2");
+        if (Config.INTAKE_AGITATE_ENABLED) {
+            telemetry.addLine("[Circle/B hold] Intake agitate");
+        }
+        telemetry.addLine("[D-pad Up/Down/Right] Flower Positions 1/2/3");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
         telemetry.addLine("Any drive-stick deflection releases the position hold; hold runs only at neutral.");
         telemetry.update();

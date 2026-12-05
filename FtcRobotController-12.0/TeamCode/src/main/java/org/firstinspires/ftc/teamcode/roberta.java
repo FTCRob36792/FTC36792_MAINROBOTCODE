@@ -35,8 +35,7 @@ import java.util.Locale;
  *  - Cross (A): yaw-align to outer tag (DISABLED: ENABLE_APRILTAG_AUTO_ALIGN = false)
  *  - Square (X) during INIT: toggle RED / BLUE alliance
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
- *  - Circle (B): command Flower servo Position 3
- *  - D-pad Up / Down (without R1): command Flower servo Position 1 / Position 2
+ *  - D-pad Up / Down / Right (without R1): command Flower servo Position 1 / Position 2 / Position 3
  *  - Triangle (Y) / Options: re-zero field heading
  *  - D-pad Left: toggle field-centric / robot-centric driving
  *  - R1 + D-pad: individual wheel test (takes priority over Flower D-pad commands)
@@ -149,7 +148,7 @@ public class roberta extends LinearOpMode {
         // calibrate against the actual linkage and keep the servo away from mechanical end stops.
         public static double FLOWER_POSITION_1 = 0.40;        // D-pad UP
         public static double FLOWER_POSITION_2 = 0.0;         // D-pad DOWN
-        public static double FLOWER_POSITION_3 = 0.15;        // Circle / B
+        public static double FLOWER_POSITION_3 = 0.15;        // D-pad RIGHT
 
         // Software travel limits applied to the final servo output, after optional reversal.
         public static double FLOWER_MIN_POSITION = 0.00;      // Lowest allowed output position
@@ -448,7 +447,7 @@ public class roberta extends LinearOpMode {
     private boolean autoAlignActive = false;
     private boolean previousA = false, previousB = false, previousY = false, previousX = false;
     private boolean previousOptions = false, previousInitX = false, previousDpadLeft = false;
-    private boolean previousDpadUp = false, previousDpadDown = false;
+    private boolean previousDpadUp = false, previousDpadDown = false, previousDpadRight = false;
 
     private double fieldHeadingOffsetDeg = 0.0;
 
@@ -527,6 +526,7 @@ public class roberta extends LinearOpMode {
             previousB = gamepad1.b;
             previousDpadUp = gamepad1.dpad_up;
             previousDpadDown = gamepad1.dpad_down;
+            previousDpadRight = gamepad1.dpad_right;
 
             if (gamepad1.dpad_left && !previousDpadLeft) {
                 Config.FIELD_CENTRIC = !Config.FIELD_CENTRIC;
@@ -1147,17 +1147,18 @@ public class roberta extends LinearOpMode {
         previousX = gamepad1.x;
         previousDpadUp = gamepad1.dpad_up;
         previousDpadDown = gamepad1.dpad_down;
+        previousDpadRight = gamepad1.dpad_right;
         previousDpadLeft = gamepad1.dpad_left;
         previousOptions = gamepad1.options || gamepad1.back;
     }
 
     private void handleButtons(long now) {
         boolean pressedA = gamepad1.a && !previousA;
-        boolean pressedB = gamepad1.b && !previousB;
         boolean pressedY = gamepad1.y && !previousY;
         boolean pressedX = gamepad1.x && !previousX;
         boolean pressedDpadUp = gamepad1.dpad_up && !previousDpadUp;
         boolean pressedDpadDown = gamepad1.dpad_down && !previousDpadDown;
+        boolean pressedDpadRight = gamepad1.dpad_right && !previousDpadRight;
         boolean optionsHeld = gamepad1.options || gamepad1.back;
         boolean pressedOptions = optionsHeld && !previousOptions;
 
@@ -1190,16 +1191,15 @@ public class roberta extends LinearOpMode {
             }
         }
 
-        // Flower presets: B = Position 3; D-pad Up/Down = Positions 1/2.
+        // Flower presets: D-pad Up/Down/Right = Positions 1/2/3.
         // R1 + D-pad remains reserved for the single-wheel test and suppresses Flower commands.
-        if (pressedB) {
-            selectFlowerPreset(3);
-        }
         if (!gamepad1.right_bumper) {
             if (pressedDpadUp) {
                 selectFlowerPreset(1);
             } else if (pressedDpadDown) {
                 selectFlowerPreset(2);
+            } else if (pressedDpadRight) {
+                selectFlowerPreset(3);
             }
         }
 
@@ -1223,6 +1223,7 @@ public class roberta extends LinearOpMode {
         previousX = gamepad1.x;
         previousDpadUp = gamepad1.dpad_up;
         previousDpadDown = gamepad1.dpad_down;
+        previousDpadRight = gamepad1.dpad_right;
         previousDpadLeft = gamepad1.dpad_left;
         previousOptions = optionsHeld;
     }
@@ -1950,8 +1951,8 @@ public class roberta extends LinearOpMode {
         telemetry.addLine("--- CONTROLS ---");
         telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (interpolated distance velocity)");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config) | [Circle/B] Flower Position 3");
-        telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 (unless R1 is held)");
+        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config)");
+        telemetry.addLine("[D-pad Up/Down/Right] Flower Positions 1/2/3 (unless R1 is held)");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
         telemetry.addLine("Any drive-stick deflection gives the driver exclusive control; hold runs only at neutral.");
         telemetry.update();
