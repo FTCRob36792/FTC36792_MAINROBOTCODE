@@ -35,12 +35,14 @@ import java.util.Locale;
  *  - Cross (A): yaw-align to outer tag (DISABLED: ENABLE_APRILTAG_AUTO_ALIGN = false)
  *  - Square (X) during INIT: toggle RED / BLUE alliance
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
- *  - Circle (B): command Flower servo Position 3
+ *  - Circle (B) held: intake agitate (quarter turn OUT, then IN while held).
+ *    If INTAKE_AGITATE_ENABLED = false, Circle (B) commands Flower servo Position 3 instead
  *  - D-pad Up / Down (without R1): command Flower servo Position 1 / Position 2
+ *  - D-pad Right held (without R1): Flower agitate, only from Position 2 (low)
  *  - Triangle (Y) / Options: re-zero field heading
  *  - D-pad Left: toggle field-centric / robot-centric driving
  *  - R1 + D-pad: individual wheel test (takes priority over Flower D-pad commands)
- *  - L1: intake OUT; L2: intake IN
+ *  - L1: intake OUT (overrides agitate); L2: intake IN
  *  - R2: shooter ON (distance-interpolated encoder velocity from the outer tag)
  *
  * ---------------------------------------------------------------------------------------
@@ -147,9 +149,9 @@ public class robertadev extends LinearOpMode {
 
         // Servo positions are normalized values from 0.0 to 1.0. These are starting examples;
         // calibrate against the actual linkage and keep the servo away from mechanical end stops.
-        public static double FLOWER_POSITION_1 = 0.40;        // D-pad UP
-        public static double FLOWER_POSITION_2 = 0.0;         // D-pad DOWN
-        public static double FLOWER_POSITION_3 = 0.15;        // Circle / B
+        public static double FLOWER_POSITION_1 = 0.35;        // D-pad UP
+        public static double FLOWER_POSITION_2 = 0.0;         // D-pad DOWN (low position)
+        public static double FLOWER_POSITION_3 = 0.10;        // Circle / B (only if intake agitate is disabled)
 
         // Software travel limits applied to the final servo output, after optional reversal.
         public static double FLOWER_MIN_POSITION = 0.00;      // Lowest allowed output position
@@ -166,6 +168,12 @@ public class robertadev extends LinearOpMode {
         public static double FLOWER_TARGET_TOLERANCE = 0.001;  // Snap to target within this position difference
         public static double FLOWER_WRITE_DEADBAND = 0.001;    // Minimum output change before another setPosition() call
 
+        // ---------- Flower agitate (hold D-pad Right while at Position 2) ----------
+        public static boolean FLOWER_AGITATE_ENABLED = true;   // Master on/off for flower agitate
+        public static double FLOWER_AGITATE_DEG = 10.0;        // How far above the low position it moves
+        public static double FLOWER_SERVO_RANGE_DEG = 300.0;   // Full travel of the flower servo
+        public static long FLOWER_AGITATE_INTERVAL_MS = 150;   // Time up, then the same time down
+
         // =====================================================================
         // 2. INTAKE SUBSYSTEM
         // =====================================================================
@@ -173,6 +181,12 @@ public class robertadev extends LinearOpMode {
         public static double INTAKE_IN_POWER = 0.7;           // Motor power when pulling items IN (Left Trigger)
         public static double INTAKE_OUT_POWER = 0.9;          // Motor power when ejecting items OUT (Left Bumper)
         public static double TRIGGER_THRESHOLD = 0.1;         // Trigger threshold to activate intake / shooter
+
+        // ---------- Intake agitate (hold Circle / B) ----------
+        public static boolean INTAKE_AGITATE_ENABLED = true;   // Master on/off for intake agitate
+        public static int INTAKE_AGITATE_OUT_TICKS = 36;       // Quarter turn of a 1150 RPM motor (145.1 ticks/rev)
+        public static double INTAKE_AGITATE_OUT_POWER = 0.5;   // Power for the short OUT move
+        public static long INTAKE_AGITATE_OUT_TIMEOUT_MS = 150; // Ends the OUT move if ticks are not reached
 
         // =====================================================================
         // 2B. POSITION + HEADING HOLD (PINPOINT ODOMETRY) - TUNE THESE FIRST
@@ -272,7 +286,7 @@ public class robertadev extends LinearOpMode {
         public static double PINPOINT_Y_POD_OFFSET_IN = -1.0028966;  // Pedro Pathing tuner value, inches; forward is positive
         public static boolean REVERSE_X_ENCODER = false;       // Reverse X pod encoder counting direction
         public static boolean REVERSE_Y_ENCODER = false;       // Reverse Y pod encoder counting direction
-        // Off 0.0 | Red 0.277 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
+        // Off 0.0 | Red 0.285 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
         public static double RGB_LIGHT_POSITION = 0.555;       // Preset servo position for electric blue indicator color (#4BB4CB)
         public static long ALLIANCE_SHOW_DURATION_MS = 2000;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
 
@@ -282,10 +296,10 @@ public class robertadev extends LinearOpMode {
         // OFF = 0 means solid on. ON = 0 (with OFF above 0) means dark.
         public static long INIT_ON_MS = 1000;                  // Idle blink during INIT
         public static long INIT_OFF_MS = 250;
-        public static long TELEOP_ON_MS = 2000;                // Idle blink during TeleOp
-        public static long TELEOP_OFF_MS = 1000;
-        public static long READY_ON_MS = 100;                  // Quick green "up to speed" blink
-        public static long READY_OFF_MS = 100;
+        public static long TELEOP_ON_MS = 750;                // Idle blink during TeleOp
+        public static long TELEOP_OFF_MS = 250;
+        public static long READY_ON_MS = 500;                  // Quick green "up to speed" blink
+        public static long READY_OFF_MS = 200;
         public static double SHOOTER_READY_TOLERANCE_TPS = 50.0; // "Up to speed" = within this of the target velocity
 
         // ---------- End-of-match park warning (disabled for now) ----------
@@ -336,6 +350,11 @@ public class robertadev extends LinearOpMode {
     private double lastGateRightPos = -999;
     private double lastIntakePower = -999;
 
+    // ---------- Intake agitate state ----------
+    private long intakeAgitateStartMs = 0L; // 0 = not agitating
+    private int intakeAgitateStartTicks = 0;
+    private boolean intakeAgitateOutDone = false;
+
     // ---------- Tuneable Servo State & Speed Ramping ----------
     private double targetServoAngleDeg = 0.0;
     private double currentServoAngleDeg = 0.0;
@@ -355,6 +374,8 @@ public class robertadev extends LinearOpMode {
     private double lastFlowerServoOutput = Double.NaN;
     private long lastFlowerUpdateMs = 0L;
     private int lastFlowerMoveDirection = 0;
+    private boolean flowerAgitating = false;
+    private long flowerAgitateStartMs = 0L;
 
     // ---------- Tuneable Shooter Ramping & Distance State ----------
     private long shooterRampStartMs = 0;
@@ -629,7 +650,7 @@ public class robertadev extends LinearOpMode {
 
     // goBILDA RGB indicator servo position presets
     private static final double COLOR_OFF_POS = 0.0;
-    private static final double COLOR_RED_POS = 0.277;
+    private static final double COLOR_RED_POS = 0.285; // 0.277 sits on the off/red edge and can show as off
     private static final double COLOR_ORANGE_POS = 0.333;
     private static final double COLOR_YELLOW_POS = 0.388;
     private static final double COLOR_GREEN_POS = 0.500;
@@ -856,7 +877,7 @@ public class robertadev extends LinearOpMode {
             intake = hardwareMap.get(DcMotor.class, Config.INTAKE_NAME);
             intake.setDirection(Config.REVERSE_INTAKE ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
             intake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-            intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER); // Encoder position is still readable
         } catch (Exception e) {
             intake = null;
         }
@@ -1063,6 +1084,7 @@ public class robertadev extends LinearOpMode {
         if (flowerServo == null || !Config.FLOWER_ENABLED) return;
 
         flowerTargetPosition = getFlowerPresetOutputPosition(flowerPreset);
+        applyFlowerAgitate(now);
 
         if (lastFlowerUpdateMs == 0L) {
             lastFlowerUpdateMs = now;
@@ -1129,6 +1151,33 @@ public class robertadev extends LinearOpMode {
         }
     }
 
+    /** While D-pad Right is held at the low preset, alternate between low and low + FLOWER_AGITATE_DEG. */
+    private void applyFlowerAgitate(long now) {
+        boolean requested = Config.FLOWER_AGITATE_ENABLED && opModeIsActive()
+                && gamepad1.dpad_right && !gamepad1.right_bumper // R1 + D-pad is the wheel test
+                && flowerPreset == 2;
+        boolean atLow = Math.abs(flowerCurrentPosition - flowerTargetPosition)
+                <= Math.max(0.001, Config.FLOWER_TARGET_TOLERANCE);
+
+        if (!requested || (!flowerAgitating && !atLow)) {
+            flowerAgitating = false; // Target stays at the preset, so the servo returns to low
+            return;
+        }
+        if (!flowerAgitating) {
+            flowerAgitating = true;
+            flowerAgitateStartMs = now;
+        }
+
+        long step = (now - flowerAgitateStartMs) / safeInterval(Config.FLOWER_AGITATE_INTERVAL_MS);
+        if (step % 2 == 0) {
+            double offset = Math.max(0.0, Config.FLOWER_AGITATE_DEG)
+                    / Math.max(1.0, Config.FLOWER_SERVO_RANGE_DEG);
+            if (Config.FLOWER_REVERSE) offset = -offset;
+            flowerTargetPosition = clip(flowerTargetPosition + offset,
+                    Config.FLOWER_MIN_POSITION, Config.FLOWER_MAX_POSITION);
+        }
+    }
+
     /** Select one of the three Flower presets. The servo holds this position until another preset is selected. */
     private void selectFlowerPreset(int preset) {
         flowerPreset = clipFlowerPreset(preset);
@@ -1190,9 +1239,10 @@ public class robertadev extends LinearOpMode {
             }
         }
 
-        // Flower presets: B = Position 3; D-pad Up/Down = Positions 1/2.
+        // Flower presets: D-pad Up/Down = Positions 1/2.
+        // B = Position 3 only when intake agitate is disabled (otherwise B belongs to the intake).
         // R1 + D-pad remains reserved for the single-wheel test and suppresses Flower commands.
-        if (pressedB) {
+        if (pressedB && !Config.INTAKE_AGITATE_ENABLED) {
             selectFlowerPreset(3);
         }
         if (!gamepad1.right_bumper) {
@@ -1599,14 +1649,35 @@ public class robertadev extends LinearOpMode {
         if (backRight != null) backRight.setPower(lastAppliedBR);
     }
 
+    /**
+     * Intake priority: L1 (out), then B agitate, then L2 (in).
+     * Agitate spins OUT for about a quarter turn once, then IN for as long as B stays held.
+     */
     private void runIntake() {
         if (intake == null) return;
+        long now = System.currentTimeMillis();
+        boolean agitate = Config.INTAKE_AGITATE_ENABLED && gamepad1.b && !gamepad1.left_bumper;
+        if (!agitate) intakeAgitateStartMs = 0L; // The next press starts a fresh cycle
+
         double targetPower = 0.0;
         if (gamepad1.left_bumper) {
             targetPower = -Config.INTAKE_OUT_POWER;
+        } else if (agitate) {
+            if (intakeAgitateStartMs == 0L) {
+                intakeAgitateStartMs = now;
+                intakeAgitateStartTicks = intake.getCurrentPosition();
+                intakeAgitateOutDone = false;
+            }
+            if (!intakeAgitateOutDone) {
+                intakeAgitateOutDone =
+                        intakeAgitateStartTicks - intake.getCurrentPosition() >= Config.INTAKE_AGITATE_OUT_TICKS // OUT counts down
+                                || now - intakeAgitateStartMs >= Config.INTAKE_AGITATE_OUT_TIMEOUT_MS;
+            }
+            targetPower = intakeAgitateOutDone ? Config.INTAKE_IN_POWER : -Config.INTAKE_AGITATE_OUT_POWER;
         } else if (gamepad1.left_trigger > Config.TRIGGER_THRESHOLD) {
             targetPower = Config.INTAKE_IN_POWER;
         }
+
         if (Math.abs(targetPower - lastIntakePower) >= 0.001) {
             intake.setPower(targetPower);
             lastIntakePower = targetPower;
@@ -1936,6 +2007,9 @@ public class robertadev extends LinearOpMode {
                 Config.FLOWER_ENABLED ? "ENABLED" : "DISABLED", Config.FLOWER_SERVO_NAME,
                 flowerPreset, flowerTargetPosition)
                 : "NOT FOUND (Name: '" + Config.FLOWER_SERVO_NAME + "')");
+        telemetry.addData("Agitate", "Intake %s | Flower %s",
+                Config.INTAKE_AGITATE_ENABLED ? "ENABLED" : "DISABLED",
+                Config.FLOWER_AGITATE_ENABLED ? "ENABLED" : "DISABLED");
         telemetry.addData("Pod offsets (in)", "X %.4f | Y %.4f %s",
                 Config.PINPOINT_X_POD_OFFSET_IN, Config.PINPOINT_Y_POD_OFFSET_IN,
                 (Config.PINPOINT_X_POD_OFFSET_IN == 0.0 && Config.PINPOINT_Y_POD_OFFSET_IN == 0.0)
@@ -1950,8 +2024,11 @@ public class robertadev extends LinearOpMode {
         telemetry.addLine("--- CONTROLS ---");
         telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (interpolated distance velocity)");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config) | [Circle/B] Flower Position 3");
-        telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 (unless R1 is held)");
+        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config)");
+        telemetry.addLine(Config.INTAKE_AGITATE_ENABLED
+                ? "[Circle/B hold] Intake agitate"
+                : "[Circle/B] Flower Position 3");
+        telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 | [D-pad Right hold] Flower agitate at Position 2");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
         telemetry.addLine("Any drive-stick deflection gives the driver exclusive control; hold runs only at neutral.");
         telemetry.update();
@@ -2036,6 +2113,9 @@ public class robertadev extends LinearOpMode {
                 Config.FLOWER_ENABLED ? "ENABLED" : "DISABLED",
                 flowerPreset, flowerTargetPosition, flowerCurrentPosition, flowerCurrentSpeed)
                 : "NOT FOUND (Name: '" + Config.FLOWER_SERVO_NAME + "')");
+        telemetry.addData("Agitating", "Intake %s | Flower %s",
+                intakeAgitateStartMs != 0L ? "YES" : "NO",
+                flowerAgitating ? "YES" : "NO");
         telemetry.addData("Outer Tags (alliance)", "#%d / #%d", getOuterTagId1(), getOuterTagId2());
         telemetry.addData("Tag", tag != null
                 ? String.format(Locale.US, "#%d | camera-to-tag %.2f in | tx %+.1f deg",
