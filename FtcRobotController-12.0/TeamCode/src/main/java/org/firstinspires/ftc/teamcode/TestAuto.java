@@ -2,10 +2,12 @@ package org.firstinspires.ftc.teamcode;
 
 import static com.pedropathing.api.Paths.*;
 import static com.pedropathing.ivy.Scheduler.schedule;
+import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 
 import com.pedropathing.api.PoseFactory;
 import com.pedropathing.follower.Follower;
+import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
@@ -18,15 +20,28 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
 public class TestAuto extends OpMode {
 
     private Follower follower;
-    private final PoseFactory p = PoseFactory.degrees();
+    private final PoseFactory poseFactory = PoseFactory.degrees();
 
-    // our poses
-    private final Pose startPose = p.of(24, 24, 0);
-    private final Pose park = p.of(48, 48, 90);
+    // Poses
+    private final Pose startPose = poseFactory.of(24, 24, 0);
+    private final Pose scorePose = poseFactory.of(48, 48, 90);
+    private final Pose parkPose = poseFactory.of(72, 48, 90);
 
-    // our paths
+    // Paths
+    private Path startToScore() {
+        return line(startPose, scorePose).linear(startPose, scorePose);
+    }
+
     private Path park() {
-        return line(startPose, park).linear(startPose, park);
+        return line(scorePose, parkPose).linear(scorePose, parkPose);
+    }
+
+    private Command autoRoutine() {
+        return sequential(
+                follow(follower, startToScore()),
+                // Add mechanism commands here.
+                follow(follower, park())
+        );
     }
 
     @Override
@@ -34,16 +49,27 @@ public class TestAuto extends OpMode {
         Scheduler.reset();
         follower = Constants.create(hardwareMap);
         follower.setPose(startPose);
+        follower.update();
     }
 
     @Override
     public void start() {
-        schedule(follow(follower, park()));
+        schedule(autoRoutine());
     }
 
     @Override
     public void loop() {
         follower.update();
         Scheduler.execute();
+
+        telemetry.addData("X", follower.pose().x());
+        telemetry.addData("Y", follower.pose().y());
+        telemetry.addData("Heading", Math.toDegrees(follower.pose().heading()));
+        telemetry.addData("Follower Mode", follower.mode());
+        telemetry.addData("Path completion", follower.completion());
+        telemetry.addData("Distance remaining", follower.remainingDistance());
+        telemetry.addLine(follower.debug().localizer().toString());
+        telemetry.update();
+        telemetry.update();
     }
 }

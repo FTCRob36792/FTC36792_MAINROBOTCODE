@@ -282,10 +282,10 @@ public class robertadev extends LinearOpMode {
         // =====================================================================
         // MEASURE THESE. Wrong pod offsets make rotation look like X/Y movement, which can make the
         // position hold run away when the robot is pushed hard enough to spin.
-        public static double PINPOINT_X_POD_OFFSET_IN = -0.42186767; // Pedro Pathing tuner value, inches; left is positive
-        public static double PINPOINT_Y_POD_OFFSET_IN = -1.0028966;  // Pedro Pathing tuner value, inches; forward is positive
-        public static boolean REVERSE_X_ENCODER = false;       // Reverse X pod encoder counting direction
-        public static boolean REVERSE_Y_ENCODER = false;       // Reverse Y pod encoder counting direction
+        public static double PINPOINT_X_POD_OFFSET_IN = -0.8373453485684133; // Pedro Pathing tuner value, inches; left is positive -1.0028966
+        public static double PINPOINT_Y_POD_OFFSET_IN = 137.908676027313;  // Pedro Pathing tuner value, inches; forward is positive
+        public static boolean REVERSE_X_ENCODER = true;       // Reverse X pod encoder counting direction
+        public static boolean REVERSE_Y_ENCODER = true;       // Reverse Y pod encoder counting direction
         // Off 0.0 | Red 0.285 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
         public static double RGB_LIGHT_POSITION = 0.555;       // Preset servo position for electric blue indicator color (#4BB4CB)
         public static long ALLIANCE_SHOW_DURATION_MS = 2000;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
