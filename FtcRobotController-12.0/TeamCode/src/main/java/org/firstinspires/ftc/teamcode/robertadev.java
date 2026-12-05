@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * BIOBUZZ TeleOp (driver controls, Pinpoint hold, outer-tag yaw alignment, distance-interpolated shooter)
+ * BIOBUZZ TeleOp (driver controls, Pinpoint hold, distance-interpolated shooter, status light)
  *
  * PS5 DualSense / FTC Gamepad 1 controls (standard FTC button fields):
  *  - Left stick: field-centric mecanum forward/back and strafe
@@ -31,8 +31,8 @@ import java.util.Locale;
  *  - Driver stick input has absolute drivetrain priority and never mixes with hold corrections
  *  - With all drive sticks neutral the robot brakes, then holds its stopped Pinpoint X/Y position and heading
  *  - Each loop selects one DriveCommand and writes the drivetrain exactly once
- *  - Position hold is bypassed while AprilTag alignment is active
- *  - Cross (A): yaw-align to the closest OUTER tag of the locked alliance; press again to cancel
+ *  - Position hold is bypassed while AprilTag alignment is active (alignment is currently disabled)
+ *  - Cross (A): yaw-align to outer tag (DISABLED: ENABLE_APRILTAG_AUTO_ALIGN = false)
  *  - Square (X) during INIT: toggle RED / BLUE alliance
  *  - Square (X) during TeleOp: toggle feeder servo between positions 1 and 2
  *  - Circle (B): command Flower servo Position 3
@@ -43,6 +43,12 @@ import java.util.Locale;
  *  - L1: intake OUT; L2: intake IN
  *  - R2: shooter ON (distance-interpolated encoder velocity from the outer tag)
  *
+ * ---------------------------------------------------------------------------------------
+ * STATUS LIGHT (TeleOp, highest priority first; timing in Config section 6B)
+ *  - Gate up                        -> solid green
+ *  - R2 held and shooter up to speed -> quick green blink
+ *  - Otherwise                      -> idle blue blink
+ *  - The end-of-match park warning is off (PARK_WARNING_ENABLED = false).
  * ---------------------------------------------------------------------------------------
  * SHOOTER TAG-LOSS GRACE
  *  - While R2 is held, the shooter follows the range to the closest outer tag.
@@ -83,7 +89,7 @@ public class robertadev extends LinearOpMode {
         // ---------- Shooter motor control ----------
         public static boolean SHOOTER_ENABLED = true;
         public static boolean REVERSE_SHOOTER = false;
-        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = true;
+        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = false;
         public static double SHOOTER_MANUAL_VELOCITY = 1800.0; // Used only when distance control is disabled
         public static long SHOOTER_RAMP_UP_MS = 0;              // 0 = command full target immediately
 
@@ -123,7 +129,7 @@ public class robertadev extends LinearOpMode {
         public static boolean SERVO_ENABLED = true;
         public static boolean REVERSE_SERVO = false;
         public static double SERVO_ANGLE_POS1_DEG = 0.0;
-        public static double SERVO_ANGLE_POS2_DEG = 90.0;
+        public static double SERVO_ANGLE_POS2_DEG = 120.0;
         public static double SERVO_ANGLE_MIN_DEG = 0.0;
         public static double SERVO_ANGLE_MAX_DEG = 180.0;
         public static double SERVO_SPEED_DEG_PER_SEC = 0.0;
@@ -131,12 +137,12 @@ public class robertadev extends LinearOpMode {
         public static double SERVO_RAMP_DECEL_DISTANCE_DEG = 0.0;
         public static boolean SERVO_AUTO_TIMER_ENABLED = true;
         public static long SERVO_TIMER_HOLD_MS = 2500;
+        public static boolean REVERSE_RIGHT_SERVO = true;     // Reverse right gate servo relative to left servo
 
         // =====================================================================
         // 1B. FLOWER SERVO (THREE DRIVER-SELECTABLE PRESETS)
         // =====================================================================
         public static boolean FLOWER_ENABLED = true;          // Master enable for the separate Flower servo
-        public static String FLOWER_SERVO_NAME = "flower";    // Exact Robot Configuration hardware name
         public static int FLOWER_START_PRESET = 1;            // Preset commanded at initialization: 1, 2, or 3
 
         // Servo positions are normalized values from 0.0 to 1.0. These are starting examples;
@@ -164,7 +170,7 @@ public class robertadev extends LinearOpMode {
         // 2. INTAKE SUBSYSTEM
         // =====================================================================
         public static boolean REVERSE_INTAKE = false;         // Reverse intake motor spinning direction
-        public static double INTAKE_IN_POWER = 0.8;           // Motor power when pulling items IN (Left Trigger)
+        public static double INTAKE_IN_POWER = 0.7;           // Motor power when pulling items IN (Left Trigger)
         public static double INTAKE_OUT_POWER = 0.9;          // Motor power when ejecting items OUT (Left Bumper)
         public static double TRIGGER_THRESHOLD = 0.1;         // Trigger threshold to activate intake / shooter
 
@@ -176,7 +182,7 @@ public class robertadev extends LinearOpMode {
         // Any drive-stick input releases the hold instantly. Tune HEADING first, then POSITION.
 
         // ---------- Master switches ----------
-        public static boolean HOLD_ENABLED = true;               // Master on/off for the whole hold
+        public static boolean HOLD_ENABLED = false;               // Master on/off for the whole hold
         public static boolean HOLD_POSITION_ENABLED = true;      // Hold X/Y position
         public static boolean HOLD_HEADING_ENABLED = true;       // Hold heading so a push cannot spin the robot
 
@@ -222,7 +228,7 @@ public class robertadev extends LinearOpMode {
         public static long LIMELIGHT_MAX_RESULT_AGE_MS = 500;    // Reject stale camera results
         public static double LIMELIGHT_YAW_OFFSET_DEG = 0.0;     // Correct camera-to-robot yaw mounting offset (subtracted from tx)
 
-        public static boolean ENABLE_APRILTAG_AUTO_ALIGN = true; // A toggles yaw-only alignment to the closest outer tag
+        public static boolean ENABLE_APRILTAG_AUTO_ALIGN = false; // Disabled for now. true = A toggles yaw alignment
         public static double ALIGN_YAW_KP = 0.03;
         public static double ALIGN_MIN_TURN = 0.10;
         public static double ALIGN_MAX_TURN = 0.50;
@@ -268,34 +274,56 @@ public class robertadev extends LinearOpMode {
         public static boolean REVERSE_Y_ENCODER = false;       // Reverse Y pod encoder counting direction
         // Off 0.0 | Red 0.277 | Orange 0.333 | Yellow 0.388 | Sage 0.444 | Green 0.500 | Azure 0.555 | Blue 0.611 | Indigo 0.666 | Violet 0.722 | White 1.0
         public static double RGB_LIGHT_POSITION = 0.555;       // Preset servo position for electric blue indicator color (#4BB4CB)
-        public static long ALLIANCE_SHOW_DURATION_MS = 1500;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
-        public static long INIT_BLINK_INTERVAL_MS = 1000;      // Quick blink interval in ms for blue light during init
-        public static long TELEOP_BLINK_INTERVAL_MS = 2000;    // Blink interval in ms for blue light during normal TeleOp
-        public static double END_GAME_PARK_WARNING_SEC = 5.0;  // Seconds before end of match (120s total) to trigger park warning light cycle
-        public static long PARK_WARNING_STROBE_MS = 70;        // Strobe color cycle step interval in ms for park alert
+        public static long ALLIANCE_SHOW_DURATION_MS = 2000;   // Hold duration in ms to display selected alliance color (Red/Blue) when changed in init
+
+        // =====================================================================
+        // 6B. STATUS LIGHT TIMING (milliseconds)
+        // =====================================================================
+        // OFF = 0 means solid on. ON = 0 (with OFF above 0) means dark.
+        public static long INIT_ON_MS = 1000;                  // Idle blink during INIT
+        public static long INIT_OFF_MS = 250;
+        public static long TELEOP_ON_MS = 2000;                // Idle blink during TeleOp
+        public static long TELEOP_OFF_MS = 1000;
+        public static long READY_ON_MS = 100;                  // Quick green "up to speed" blink
+        public static long READY_OFF_MS = 100;
+        public static double SHOOTER_READY_TOLERANCE_TPS = 50.0; // "Up to speed" = within this of the target velocity
+
+        // ---------- End-of-match park warning (disabled for now) ----------
+        public static boolean PARK_WARNING_ENABLED = false;
+        public static double END_GAME_PARK_WARNING_SEC = 5.0;  // Seconds before end of match (120s total)
+        public static long PARK_ON_MS = 70;                    // Each flash is the next color
+        public static long PARK_OFF_MS = 0;
 
         // =====================================================================
         // 7. HARDWARE CONFIGURATION NAMES (ROBOT CONFIG)
         // =====================================================================
+        // ---------- Drivetrain Motors ----------
         public static String FRONT_LEFT_NAME = "front_left";   // Hardware configuration name for Front Left drive motor
         // Preserve the original project's right-side mapping: the Robot Configuration names
         // for the physical right-side motors are intentionally crossed in this robot's setup.
         public static String FRONT_RIGHT_NAME = "back_right";  // Hardware configuration name mapped to physical Front Right
         public static String BACK_LEFT_NAME = "back_left";     // Hardware configuration name for Back Left drive motor
         public static String BACK_RIGHT_NAME = "front_right";  // Hardware configuration name mapped to physical Back Right
+
+        // ---------- Subsystem Motors & Servos ----------
+        public static String INTAKE_NAME = "intake";           // Hardware configuration name for Intake motor
+        public static String SHOOTER_NAME = "shooter";         // Hardware configuration name for Shooter motor
+        public static String GATE_LEFT_NAME = "GateLeft";      // Hardware configuration name for Left Gate servo
+        public static String GATE_RIGHT_NAME = "GateRight";    // Hardware configuration name for Right Gate servo
+        public static String FLOWER_SERVO_NAME = "flower";    // Hardware configuration name for Flower servo
+        public static String SERVO_NAME = "servo";             // Legacy fallback hardware configuration name
+
+        // ---------- Sensors & Indicators ----------
         public static String PINPOINT_NAME = "pinpoint";       // Hardware configuration name for goBILDA Pinpoint Odometry Computer
         public static String LIMELIGHT_NAME = "limelight";     // Hardware configuration name for Limelight 3A vision sensor
         public static String RGB_LIGHT_NAME = "rgb_light";     // Hardware configuration name for goBILDA RGB Indicator Light (Servo)
-        public static String INTAKE_NAME = "intake";           // Hardware configuration name for Intake motor
-        public static String SHOOTER_NAME = "shooter";         // Hardware configuration name for Shooter motor
-        public static String SERVO_NAME = "servo";             // Hardware configuration name for tuneable custom Servo
     }
 
     // ---------- Hardware Devices ----------
     private DcMotor frontLeft, frontRight, backLeft, backRight;
     private DcMotor intake;
     private DcMotorEx shooter;
-    private Servo customServo;
+    private Servo gateLeft, gateRight;
     private Servo flowerServo;
     private GoBildaPinpointDriver pinpoint;
     private Limelight3A limelight;
@@ -304,7 +332,8 @@ public class robertadev extends LinearOpMode {
     private double lastRgbPosition = -1.0;
 
     // ---------- Motor & Actuator Caching for Bus & Power Efficiency ----------
-    private double lastCustomServoPos = -999;
+    private double lastGateLeftPos = -999;
+    private double lastGateRightPos = -999;
     private double lastIntakePower = -999;
 
     // ---------- Tuneable Servo State & Speed Ramping ----------
@@ -330,6 +359,7 @@ public class robertadev extends LinearOpMode {
     // ---------- Tuneable Shooter Ramping & Distance State ----------
     private long shooterRampStartMs = 0;
     private double currentShooterVelocity = 0.0;
+    private double shooterGoalVelocity = 0.0; // Full target before ramping, used for "up to speed"
     private double latestTargetDistanceIn = 0.0; // Live camera-to-selected-tag 3D range
 
     // ---------- Shooter tag-loss grace state ----------
@@ -512,6 +542,7 @@ public class robertadev extends LinearOpMode {
             updateLimelightConfigIfNeeded();
             updateShooterPidfIfNeeded();
             updateInitIndicatorLight(now);
+            updateCustomServo(now);
             updateFlowerServo(now);
             if (pinpoint != null) {
                 pinpoint.update();
@@ -620,6 +651,13 @@ public class robertadev extends LinearOpMode {
         return Math.max(1L, ms);
     }
 
+    /** True during the "on" part of an on/off blink cycle. */
+    private static boolean isBlinkOn(long now, long onMs, long offMs) {
+        if (offMs <= 0) return true;
+        if (onMs <= 0) return false;
+        return now % (onMs + offMs) < onMs;
+    }
+
     private void setIndicatorLightPosition(double position) {
         if (rgbLight == null) return;
 
@@ -630,63 +668,75 @@ public class robertadev extends LinearOpMode {
         }
     }
 
-    /**
-     * Updates indicator light during INIT phase:
-     * - Displays selected alliance color (Solid Red or Solid Blue) for a short period
-     *   whenever alliance selection is initialized or toggled.
-     * - Otherwise, displays a quick blinking blue color.
-     */
+    private void blinkLight(long now, double color, long onMs, long offMs) {
+        setIndicatorLightPosition(isBlinkOn(now, onMs, offMs) ? color : COLOR_OFF_POS);
+    }
+
+    private double idleColor() {
+        return Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
+    }
+
+    /** True while R2 is held and the shooter is within tolerance of its target velocity. */
+    private boolean isShooterUpToSpeed() {
+        if (shooter == null || shooterGoalVelocity <= 0.0) return false;
+        return Math.abs(shooter.getVelocity() - shooterGoalVelocity) <= Config.SHOOTER_READY_TOLERANCE_TPS;
+    }
+
+    /** True while the feeder gate is commanded up (position 2). */
+    private boolean isGateUp() {
+        return Config.SERVO_ENABLED && (gateLeft != null || gateRight != null) && !servoStatePos1;
+    }
+
+    /** INIT: show alliance color after a change, otherwise idle blink. */
     private void updateInitIndicatorLight(long now) {
         if (rgbLight == null) return;
 
         if (now - allianceShowStartMs < Config.ALLIANCE_SHOW_DURATION_MS) {
-            double allianceColor = Config.RED_ALLIANCE ? COLOR_RED_POS : COLOR_BLUE_POS;
-            setIndicatorLightPosition(allianceColor);
+            setIndicatorLightPosition(Config.RED_ALLIANCE ? COLOR_RED_POS : COLOR_BLUE_POS);
         } else {
-            boolean blinkOn = ((now / safeInterval(Config.INIT_BLINK_INTERVAL_MS)) % 2) == 0;
-            double blueColor = Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
-            setIndicatorLightPosition(blinkOn ? blueColor : COLOR_OFF_POS);
+            blinkLight(now, idleColor(), Config.INIT_ON_MS, Config.INIT_OFF_MS);
         }
     }
 
-    /**
-     * Updates indicator light during TeleOp phase:
-     * 1. At set time before end of match: eyecatching rapid color cycle to alert driver to park.
-     * 2. Auto-align active: smooth transition from Red (0% aligned) through Orange/Yellow to Green (100% aligned).
-     * 3. Otherwise: blinks solid blue color.
-     */
+    /** TeleOp priority: park warning, auto-align, gate up, up to speed, idle. */
     private void updateTeleOpIndicatorLight(long now, double matchTimeRemainingSec, TagView tagView) {
         if (rgbLight == null) return;
 
-        // 1. End of match park alert
-        if (matchTimeRemainingSec <= Config.END_GAME_PARK_WARNING_SEC && matchTimeRemainingSec >= -10.0) {
-            int colorIndex = (int) ((now / safeInterval(Config.PARK_WARNING_STROBE_MS)) % PARK_WARNING_COLORS.length);
-            setIndicatorLightPosition(PARK_WARNING_COLORS[colorIndex]);
+        // 1. End-of-match park warning (off unless PARK_WARNING_ENABLED)
+        if (Config.PARK_WARNING_ENABLED && matchTimeRemainingSec <= Config.END_GAME_PARK_WARNING_SEC
+                && matchTimeRemainingSec >= -10.0) {
+            long cycleMs = safeInterval(Config.PARK_ON_MS + Config.PARK_OFF_MS);
+            int colorIndex = (int) ((now / cycleMs) % PARK_WARNING_COLORS.length);
+            blinkLight(now, PARK_WARNING_COLORS[colorIndex], Config.PARK_ON_MS, Config.PARK_OFF_MS);
             return;
         }
 
-        // 2. Auto-align to outer tag color transition (Red -> Orange -> Yellow -> Green)
+        // 2. Auto-align: red -> green (only reachable if ENABLE_APRILTAG_AUTO_ALIGN is true)
         if (autoAlignActive) {
             double progress = 0.0;
             if (tagView != null && alignTagSeen) {
-                double effectiveYawErrDeg = Math.abs(tagView.yawErrorDeg);
-
-                double maxErr = Math.max(Config.ALIGN_YAW_TOLERANCE_DEG + 0.1, Config.ALIGN_LIGHT_MAX_ERROR_DEG);
                 double minErr = Config.ALIGN_YAW_TOLERANCE_DEG;
-
-                // 0.0 when error >= maxErr (Red), 1.0 when error <= minErr (Green)
-                progress = 1.0 - clip((effectiveYawErrDeg - minErr) / (maxErr - minErr), 0.0, 1.0);
+                double maxErr = Math.max(minErr + 0.1, Config.ALIGN_LIGHT_MAX_ERROR_DEG);
+                progress = 1.0 - clip((Math.abs(tagView.yawErrorDeg) - minErr) / (maxErr - minErr), 0.0, 1.0);
             }
-
-            double alignColorPos = COLOR_RED_POS + progress * (COLOR_GREEN_POS - COLOR_RED_POS);
-            setIndicatorLightPosition(alignColorPos);
+            setIndicatorLightPosition(COLOR_RED_POS + progress * (COLOR_GREEN_POS - COLOR_RED_POS));
             return;
         }
 
-        // 3. Normal driving mode: blinking blue
-        boolean blinkOn = ((now / safeInterval(Config.TELEOP_BLINK_INTERVAL_MS)) % 2) == 0;
-        double blueColor = Config.RGB_LIGHT_POSITION > 0 ? Config.RGB_LIGHT_POSITION : COLOR_BLUE_POS;
-        setIndicatorLightPosition(blinkOn ? blueColor : COLOR_OFF_POS);
+        // 3. Gate up: solid green
+        if (isGateUp()) {
+            setIndicatorLightPosition(COLOR_GREEN_POS);
+            return;
+        }
+
+        // 4. Shooter up to speed: quick green blink
+        if (isShooterUpToSpeed()) {
+            blinkLight(now, COLOR_GREEN_POS, Config.READY_ON_MS, Config.READY_OFF_MS);
+            return;
+        }
+
+        // 5. Idle
+        blinkLight(now, idleColor(), Config.TELEOP_ON_MS, Config.TELEOP_OFF_MS);
     }
 
     private DcMotor getDriveMotor(String name) {
@@ -712,12 +762,60 @@ public class robertadev extends LinearOpMode {
         }
 
         try {
-            customServo = hardwareMap.get(Servo.class, Config.SERVO_NAME);
-            targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-            currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-            currentServoVelocityDegPerSec = 0.0;
-        } catch (Exception e) {
-            customServo = null;
+            gateLeft = hardwareMap.get(Servo.class, Config.GATE_LEFT_NAME);
+        } catch (Exception e1) {
+            try {
+                gateLeft = hardwareMap.get(Servo.class, "GateLeft");
+            } catch (Exception e2) {
+                try {
+                    gateLeft = hardwareMap.get(Servo.class, Config.SERVO_NAME);
+                } catch (Exception e3) {
+                    gateLeft = null;
+                }
+            }
+        }
+
+        try {
+            gateRight = hardwareMap.get(Servo.class, Config.GATE_RIGHT_NAME);
+        } catch (Exception e1) {
+            try {
+                gateRight = hardwareMap.get(Servo.class, "GateRight");
+            } catch (Exception e2) {
+                try {
+                    gateRight = hardwareMap.get(Servo.class, "Gate Right");
+                } catch (Exception e3) {
+                    gateRight = null;
+                }
+            }
+        }
+
+        targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentServoVelocityDegPerSec = 0.0;
+        servoStatePos1 = true;
+        servoTimerActive = false;
+        servoPos2StartMs = 0;
+        lastServoUpdateMs = System.currentTimeMillis();
+
+        if (Config.SERVO_ENABLED) {
+            double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
+            double normPos = (currentServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+            normPos = clip(normPos, 0.0, 1.0);
+            if (Config.REVERSE_SERVO) {
+                normPos = 1.0 - normPos;
+            }
+
+            double leftNormPos = normPos;
+            double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+
+            if (gateLeft != null) {
+                gateLeft.setPosition(leftNormPos);
+                lastGateLeftPos = leftNormPos;
+            }
+            if (gateRight != null) {
+                gateRight.setPosition(rightNormPos);
+                lastGateRightPos = rightNormPos;
+            }
         }
 
         try {
@@ -841,7 +939,7 @@ public class robertadev extends LinearOpMode {
      * and tunable auto-return timer.
      */
     private void updateCustomServo(long now) {
-        if (customServo == null || !Config.SERVO_ENABLED) return;
+        if ((gateLeft == null && gateRight == null) || !Config.SERVO_ENABLED) return;
 
         if (lastServoUpdateMs == 0) {
             lastServoUpdateMs = now;
@@ -911,10 +1009,17 @@ public class robertadev extends LinearOpMode {
             normPos = 1.0 - normPos;
         }
 
+        double leftNormPos = normPos;
+        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+
         // Caching: Only call hardware setPosition if position changed to save bus traffic & power
-        if (Math.abs(normPos - lastCustomServoPos) >= 0.0005) {
-            customServo.setPosition(normPos);
-            lastCustomServoPos = normPos;
+        if (gateLeft != null && Math.abs(leftNormPos - lastGateLeftPos) >= 0.0005) {
+            gateLeft.setPosition(leftNormPos);
+            lastGateLeftPos = leftNormPos;
+        }
+        if (gateRight != null && Math.abs(rightNormPos - lastGateRightPos) >= 0.0005) {
+            gateRight.setPosition(rightNormPos);
+            lastGateRightPos = rightNormPos;
         }
     }
 
@@ -1548,6 +1653,8 @@ public class robertadev extends LinearOpMode {
             shooterTagState = lastShooterTagSeenMs > 0L ? "TAG LOST - SHOOTER OFF" : "WAITING FOR TAG";
         }
 
+        shooterGoalVelocity = Double.isFinite(requestedVelocity) ? Math.max(0.0, requestedVelocity) : 0.0;
+
         if (requestedVelocity > 0.0) {
             if (shooterRampStartMs == 0L) shooterRampStartMs = now;
             double rampFraction = Config.SHOOTER_RAMP_UP_MS > 0
@@ -1818,11 +1925,12 @@ public class robertadev extends LinearOpMode {
                 Config.SHOOTER_DISTANCE_CONTROL_ENABLED ? "ON" : "OFF",
                 Config.SHOOTER_PIDF_P, Config.SHOOTER_PIDF_I, Config.SHOOTER_PIDF_D, Config.SHOOTER_PIDF_F)
                 : "NOT FOUND (Name: '" + Config.SHOOTER_NAME + "')");
-        telemetry.addData("Custom Servo", customServo != null
-                ? String.format(Locale.US, "%s (Name: '%s') | Timer: %s (%dms)",
-                Config.SERVO_ENABLED ? "ENABLED" : "DISABLED", Config.SERVO_NAME,
-                Config.SERVO_AUTO_TIMER_ENABLED ? "AUTO" : "MANUAL", Config.SERVO_TIMER_HOLD_MS)
-                : "NOT FOUND (Name: '" + Config.SERVO_NAME + "')");
+        telemetry.addData("Gate Servos", (gateLeft != null || gateRight != null)
+                ? String.format(Locale.US, "%s | Left: '%s' (%s) | Right: '%s' (%s)",
+                Config.SERVO_ENABLED ? "ENABLED" : "DISABLED",
+                Config.GATE_LEFT_NAME, gateLeft != null ? "OK" : "MISSING",
+                Config.GATE_RIGHT_NAME, gateRight != null ? "OK" : "MISSING")
+                : "NOT FOUND");
         telemetry.addData("Flower Servo", flowerServo != null
                 ? String.format(Locale.US, "%s (Name: '%s') | Preset %d | Target %.3f",
                 Config.FLOWER_ENABLED ? "ENABLED" : "DISABLED", Config.FLOWER_SERVO_NAME,
@@ -1842,7 +1950,7 @@ public class robertadev extends LinearOpMode {
         telemetry.addLine("--- CONTROLS ---");
         telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (interpolated distance velocity)");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A] Yaw-align to closest outer tag | [Circle/B] Flower Position 3");
+        telemetry.addLine("[Cross/A] Yaw-align (disabled in Config) | [Circle/B] Flower Position 3");
         telemetry.addLine("[D-pad Up/Down] Flower Positions 1/2 (unless R1 is held)");
         telemetry.addLine("[Triangle/Y / Options] Re-zero | [D-pad Left] Field/Robot | [R1 + D-pad] Wheel test");
         telemetry.addLine("Any drive-stick deflection gives the driver exclusive control; hold runs only at neutral.");
@@ -1914,9 +2022,10 @@ public class robertadev extends LinearOpMode {
                 currentShooterVelocity, actualVel, latestTargetDistanceIn, calculatedVelocity)
                 : "NOT FOUND (Name: '" + Config.SHOOTER_NAME + "')");
         telemetry.addData("Shooter Tag State", shooterTagState);
+        telemetry.addData("Shooter Up To Speed", isShooterUpToSpeed() ? "YES" : "NO");
         telemetry.addData("Shooter Distance Mode", Config.SHOOTER_DISTANCE_CONTROL_ENABLED
                 ? "INTERPOLATED / CLAMPED" : String.format(Locale.US, "FIXED %.0f t/s", Config.SHOOTER_MANUAL_VELOCITY));
-        telemetry.addData("Feeder Servo", customServo != null
+        telemetry.addData("Feeder Gates", (gateLeft != null || gateRight != null)
                 ? String.format(Locale.US, "%s %s| Target %.1f deg | Actual %.1f deg",
                 servoStatePos1 ? "POS 1" : "POS 2",
                 (timerRemainingMs > 0 ? String.format(Locale.US, "(Timer: %.1fs) ", timerRemainingMs / 1000.0) : ""),
