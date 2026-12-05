@@ -241,13 +241,13 @@ public class robertadev extends LinearOpMode {
 
         // ---------- Hold Cross (A): PID on tx replaces right stick X ----------
         public static boolean ALIGN_ENABLED = true;              // Master on/off for tag align
-        public static double ALIGN_KP = 0.2;                    // Turn power per degree of tx
-        public static double ALIGN_KI = 0.2;                     // Turn power per degree-second of tx
-        public static double ALIGN_KD = 0.2;                     // Turn power per deg/sec of tx change (damping)
         public static double ALIGN_I_MAX = 0.3;                 // Cap on the turn power the I term can add
-        public static double ALIGN_MIN_TURN = 0.10;              // Floor on the P term (overcomes friction)
-        public static double ALIGN_MAX_TURN = 0.50;              // Cap on total turn power
-        public static double ALIGN_TOLERANCE_DEG = 5.0;          // No turning when |tx| is inside this
+        public static double ALIGN_KP = 0.015;
+        public static double ALIGN_KI = 0.0;
+        public static double ALIGN_KD = 0.001;
+        public static double ALIGN_MIN_TURN = 0.08;
+        public static double ALIGN_MAX_TURN = 0.40;
+        public static double ALIGN_TOLERANCE_DEG = 1.5;
         public static boolean ALIGN_INVERT_TX = false;           // Flip if the robot turns AWAY from the tag (negates Limelight tx)
 
         // =====================================================================
