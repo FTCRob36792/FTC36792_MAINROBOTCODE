@@ -46,12 +46,24 @@ public class wholegrainbagel extends OpMode {
 
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
-    private final Pose start = poseFactory.of(57.8273, 8.6852, 270);
-    private final Pose path1 = poseFactory.of(12.7163, 96.6429, 270);
-    private final Pose path1Control1 = poseFactory.of(20.5126, 26.617, 0);
+    private final Pose start = poseFactory.of(57.5989, 8.7994, 270);
+    private final Pose path1 = poseFactory.of(8.0339, 13.73, 270);
+    private final Pose point2Start = poseFactory.of(8.0339, 13.73, 270);
+    private final Pose point2 = poseFactory.of(7.7168, 9.0868, 270);
+    private final Pose point3Start = poseFactory.of(7.7168, 9.0868, 270);
+    private final Pose point3 = poseFactory.of(13.0327, 96.9641, 0);
+    private final Pose point3Control1 = poseFactory.of(41.8104, 32.5077, 0);
 
     public Path path1() {
-        return Paths.curve(start, path1Control1, path1).linear(start, path1);
+        return Paths.line(start, path1).linear(start, path1);
+    }
+
+    public Path path2() {
+        return Paths.line(point2Start, point2).linear(point2Start, point2);
+    }
+
+    public Path path3() {
+        return Paths.curve(point3Start, point3Control1, point3).linear(point3Start, point3);
     }
 
     // ---------------- Shooter commands ----------------

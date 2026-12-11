@@ -38,6 +38,30 @@ public class AllPurposeBananaBagel extends OpMode {
     private static final double GATE_RIGHT_CLOSED = 1.0 - GATE_LEFT_CLOSED;
     private static final double GATE_RIGHT_OPEN = 1.0 - GATE_LEFT_OPEN;
 
+    private static final double INTAKE_START_FRACTION = 0.5; // 0.5 = halfway, change to tune
+
+    private boolean halfwayArmed = false;
+    private Pose halfwayStart, halfwayEnd;
+
+    private Command armIntakeHalfway(Pose from, Pose to) {
+        return instant(() -> {
+            halfwayStart = from;
+            halfwayEnd = to;
+            halfwayArmed = true;
+        });
+    }
+
+    private void updateHalfwayIntake() {
+        if (!halfwayArmed) return;
+        Pose p = follower.pose();
+        double total = Math.hypot(halfwayEnd.x() - halfwayStart.x(), halfwayEnd.y() - halfwayStart.y());
+        double done = Math.hypot(p.x() - halfwayStart.x(), p.y() - halfwayStart.y());
+        if (done >= total * INTAKE_START_FRACTION) {
+            intake.setPower(INTAKE_IN_POWER);
+            halfwayArmed = false;
+        }
+    }
+
     // ---------------- Hardware ----------------
     private Follower follower;
     private DcMotorEx shooter;
@@ -51,8 +75,8 @@ public class AllPurposeBananaBagel extends OpMode {
     private final Pose point2Start = poseFactory.of(8.0339, 13.73, 270);
     private final Pose point2 = poseFactory.of(7.7168, 9.0868, 270);
     private final Pose point3Start = poseFactory.of(7.7168, 9.0868, 270);
-    private final Pose point3 = poseFactory.of(13.0327, 96.9641, 0);
-    private final Pose point3Control1 = poseFactory.of(26.0143, 29.8505, 0);
+    private final Pose point3 = poseFactory.of(16.8015, 97.0783, 0);
+    private final Pose point3Control1 = poseFactory.of(48.0916, 41.7583, 0);
 
     public Path path1() {
         return Paths.line(start, path1).linear(start, path1);
@@ -65,6 +89,7 @@ public class AllPurposeBananaBagel extends OpMode {
     public Path path3() {
         return Paths.curve(point3Start, point3Control1, point3).linear(point3Start, point3);
     }
+
 
     // ---------------- Shooter commands ----------------
     private Command shoot() {
@@ -84,6 +109,8 @@ public class AllPurposeBananaBagel extends OpMode {
                 })
         );
     }
+
+
 
     private Command autoRoutine() {
         return sequential(
