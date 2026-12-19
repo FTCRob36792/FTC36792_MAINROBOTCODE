@@ -31,7 +31,9 @@ public class WallahiAuto extends OpMode {
     private static final double PIDF_P = 100.0, PIDF_I = 0.0, PIDF_D = 0.0, PIDF_F = 15.0;
     private static final long FEED_MS = 2500;
     private static final double INTAKE_IN_POWER = 0.7;
-
+    private static final double INTAKE_AGITATE_OUT_POWER = 0.5;
+    private static final int INTAKE_AGITATE_OUT_TICKS = 36;
+    private static final long INTAKE_AGITATE_OUT_TIMEOUT_MS = 150;
     // Gate servos: TeleOp pos1 = 0 deg, pos2 = 120 deg of 0-180, right servo reversed
     private static final double GATE_LEFT_CLOSED = 0.0;
     private static final double GATE_LEFT_OPEN = 120.0 / 180.0;
@@ -43,6 +45,9 @@ public class WallahiAuto extends OpMode {
     private DcMotorEx shooter;
     private DcMotor intake;
     private Servo gateLeft, gateRight;
+
+    private long agitateStartMs;
+    private int agitateStartTicks;
 
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
@@ -126,6 +131,20 @@ public class WallahiAuto extends OpMode {
         );
     }
 
+    private Command agitateIntake() {
+        return sequential(
+                instant(() -> {
+                    agitateStartMs = System.currentTimeMillis();
+                    agitateStartTicks = intake.getCurrentPosition();
+                    intake.setPower(-INTAKE_AGITATE_OUT_POWER);
+                }),
+                waitUntil(() ->
+                        agitateStartTicks - intake.getCurrentPosition() >= INTAKE_AGITATE_OUT_TICKS
+                                || System.currentTimeMillis() - agitateStartMs >= INTAKE_AGITATE_OUT_TIMEOUT_MS),
+                instant(() -> intake.setPower(INTAKE_IN_POWER))
+        );
+    }
+
     /* ==================== AUTONOMOUS ROUTINE ==================== */
 
     private Command autoRoutine() {
@@ -153,6 +172,16 @@ public class WallahiAuto extends OpMode {
 
                 // 8. Follow Path 4 to the end (no intake)
                 follow(follower, path4()),
+
+                agitateIntake(),
+                waitMs(1000),
+                agitateIntake(),
+                waitMs(1000),
+                agitateIntake(),
+                waitMs(1000),
+
+                instant(() -> intake.setPower(0)),
+
 
                 // 9. Final shoot: reach velocity and shoot, intake remains off
                 shootFinal(),
