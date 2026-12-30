@@ -37,24 +37,82 @@ public class robertadev extends LinearOpMode {
         // =====================================================================
         public static boolean SHOOTER_ENABLED = true;
         public static boolean REVERSE_SHOOTER = false;
-        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = false;
+
+        /**
+         * Master toggle to enable automatic shooter velocity adjustment based on Limelight 3D AprilTag distance.
+         * When true, target flywheel speed is dynamically interpolated from distance lookup points (DISTANCE_1/2/3).
+         * Acceptable Values: true (enabled), false (disabled/manual). Default: false.
+         */
+        public static boolean SHOOTER_DISTANCE_CONTROL_ENABLED = true;
+
+        /**
+         * Manual fixed target flywheel velocity in encoder ticks per second (TPS).
+         * Used when distance control is disabled or when manual override button (A) is held.
+         * Acceptable Values: 1000.0 to 2800.0 TPS. Default: 1800.0 TPS.
+         */
         public static double SHOOTER_MANUAL_VELOCITY = 1800.0;
+
+        /**
+         * Soft ramp-up acceleration time in milliseconds from zero to target velocity.
+         * Prevents high battery current draw spikes when starting the flywheel from a dead stop.
+         * Acceptable Values: 0 ms (instant max power) to 1000 ms. Default: 0 ms.
+         */
         public static long SHOOTER_RAMP_UP_MS = 0;
 
         public static boolean FLOWER_AGITATE_ENABLED = false;
 
+        /** Close distance calibration point (inches) for Limelight dynamic shooter speed. */
         public static double SHOOTER_DISTANCE_1_IN = 45.0;
+        /** Flywheel target velocity (ticks per second) corresponding to SHOOTER_DISTANCE_1_IN. */
         public static double SHOOTER_VELOCITY_1_TPS = 1650.0;
-        public static double SHOOTER_DISTANCE_2_IN = 55.0;
-        public static double SHOOTER_VELOCITY_2_TPS = 1800.0;
-        public static double SHOOTER_DISTANCE_3_IN = 65.0;
-        public static double SHOOTER_VELOCITY_3_TPS = 2000.0;
 
+        /** Mid distance calibration point (inches) for Limelight dynamic shooter speed. */
+        public static double SHOOTER_DISTANCE_2_IN = 62.0;
+        /** Flywheel target velocity (ticks per second) corresponding to SHOOTER_DISTANCE_2_IN. */
+        public static double SHOOTER_VELOCITY_2_TPS = 1800.0;
+
+        /** Far distance calibration point (inches) for Limelight dynamic shooter speed. */
+        public static double SHOOTER_DISTANCE_3_IN = 80.0;
+        /** Flywheel target velocity (ticks per second) corresponding to SHOOTER_DISTANCE_3_IN. */
+        public static double SHOOTER_VELOCITY_3_TPS = 1900.0;
+
+        /**
+         * Hold-time (in milliseconds) for the last valid Limelight distance shooter velocity after AprilTag is lost.
+         * Prevents flywheel speed drops during temporary camera occlusion or frame drops.
+         * Acceptable Values: 250 ms to 2000 ms (Long). Default: 750 ms.
+         */
         public static long SHOOTER_TAG_LOST_HOLD_MS = 750;
 
+        /**
+         * Proportional Gain (P) for shooter motor velocity control (DcMotorEx).
+         * Multiplies flywheel velocity error (target TPS - actual TPS). Higher P restores flywheel speed faster
+         * when a game element contacts the wheel, but setting too high causes speed surging/oscillation.
+         * Acceptable Values: 10.0 to 200.0. Default: 100.0.
+         */
         public static double SHOOTER_PIDF_P = 100.0;
+
+        /**
+         * Integral Gain (I) for shooter motor velocity control (DcMotorEx).
+         * Accumulates error over time. Usually kept at 0.0 for flywheel velocity control since Feedforward (F)
+         * handles steady-state power and non-zero I causes flywheel speed windup/overshoot after shots.
+         * Acceptable Values: 0.0 to 5.0. Default: 0.0.
+         */
         public static double SHOOTER_PIDF_I = 0.0;
+
+        /**
+         * Derivative Gain (D) for shooter motor velocity control (DcMotorEx).
+         * Dampens velocity overshoot during rapid acceleration.
+         * Acceptable Values: 0.0 to 20.0. Default: 0.0.
+         */
         public static double SHOOTER_PIDF_D = 0.0;
+
+        /**
+         * Feedforward Gain (F) for shooter motor velocity control (DcMotorEx).
+         * Provides the baseline voltage output proportional to target velocity (Power per TPS).
+         * Crucial for flywheels; handles 80-90% of the motor voltage requirement without relying on error.
+         * Calculation formula: F ≈ 32767 / MaxVelocityTPS.
+         * Acceptable Values: 5.0 to 25.0. Default: 15.0.
+         */
         public static double SHOOTER_PIDF_F = 15.0;
 
         public static boolean SERVO_ENABLED = true;
@@ -69,6 +127,21 @@ public class robertadev extends LinearOpMode {
         public static boolean SERVO_AUTO_TIMER_ENABLED = true;
         public static long SERVO_TIMER_HOLD_MS = 2500;
         public static boolean REVERSE_RIGHT_SERVO = true;
+
+        /**
+         * Enable/disable staggered (timed delay) gate release timing between Left and Right servos.
+         */
+        public static boolean GATE_STAGGER_ENABLED = true;
+
+        /**
+         * Tunable percentage value for gate release timing stagger between Left and Right servos.
+         * 50.0% = Both servos actuate perfectly in sync (0 ms offset).
+         * 75.0% = Right servo actuates 50 ms ahead of Left servo.
+         * 25.0% = Left servo actuates 50 ms ahead of Right servo.
+         * Formula (ms): offset_ms = (GATE_STAGGER_PERCENT - 50.0) * 2.0
+         * Acceptable Values: 0.0% to 100.0%. Default: 50.0%.
+         */
+        public static double GATE_STAGGER_PERCENT = 65.0;
 
         // =====================================================================
         // 1B. FLOWER SERVO
@@ -146,18 +219,91 @@ public class robertadev extends LinearOpMode {
         // =====================================================================
         // 3. LIMELIGHT PIPELINES + TAG ALIGNMENT
         // =====================================================================
+        /**
+         * Limelight pipeline index configured on the Limelight web interface for the RED alliance.
+         * Pipeline 0 is configured with Red AprilTag detection settings.
+         * Acceptable Values: 0 to 9 (Integer). Default: 0.
+         */
         public static int RED_PIPELINE = 0;
+
+        /**
+         * Limelight pipeline index configured on the Limelight web interface for the BLUE alliance.
+         * Pipeline 1 is configured with Blue AprilTag detection settings.
+         * Acceptable Values: 0 to 9 (Integer). Default: 1.
+         */
         public static int BLUE_PIPELINE = 1;
+
+        /**
+         * Maximum allowed age (in milliseconds) for a Limelight vision pipeline result.
+         * If the result timestamp is older than this value, the data is rejected as stale to prevent moving on outdated positions.
+         * Acceptable Values: 100 ms to 1000 ms (Long). Default: 500 ms.
+         */
         public static long LIMELIGHT_MAX_RESULT_AGE_MS = 500;
 
+        /**
+         * Master toggle switch to enable or disable automated Limelight AprilTag alignment.
+         * When enabled, holding Right Bumper (gamepad1.right_bumper) turns the robot towards the target tag.
+         * Acceptable Values: true (enabled), false (disabled). Default: true.
+         */
         public static boolean ALIGN_ENABLED = true;
-        public static double ALIGN_I_MAX = 0.3;
-        public static double ALIGN_KP = 0.015;
+
+        /**
+         * Maximum absolute power cap (anti-windup limit) contributed by the Integral (KI) term.
+         * Prevents the integral accumulator from building up excessive rotational speed during sustained alignment.
+         * Acceptable Values: 0.05 to 0.50 (Normalized Motor Power: 0.0 to 1.0). Default: 0.3.
+         */
+        public static double ALIGN_I_MAX = 0.4;
+
+        /**
+         * Proportional Gain (KP) for yaw (heading) alignment.
+         * Determines how aggressively the robot turns per degree of horizontal tag offset (tx).
+         * Higher values make alignment faster but may cause overshoot/oscillation; lower values move smoother but slower.
+         * Acceptable Values: 0.005 to 0.050 (Power per degree). Default: 0.015.
+         */
+        public static double ALIGN_KP = 0.03;
+
+        /**
+         * Integral Gain (KI) for yaw (heading) alignment.
+         * Accumulates error over time to overcome static friction or mechanical resistance when small error remains.
+         * Keep very small or zero to prevent integral windup and overshooting.
+         * Acceptable Values: 0.000 to 0.010 (Power per degree-second). Default: 0.0.
+         */
         public static double ALIGN_KI = 0.0;
-        public static double ALIGN_KD = 0.001;
-        public static double ALIGN_MIN_TURN = 0.08;
-        public static double ALIGN_MAX_TURN = 0.40;
-        public static double ALIGN_TOLERANCE_DEG = 1.5;
+
+        /**
+         * Derivative Gain (KD) for yaw (heading) alignment.
+         * Dampens rotational velocity based on the rate of change of horizontal error (tx), reducing overshoot.
+         * Helps smooth out rapid target movement; too high can introduce motor jitter from camera noise.
+         * Acceptable Values: 0.000 to 0.005 (Power per degree/sec). Default: 0.001.
+         */
+        public static double ALIGN_KD = 0.005;
+
+        /**
+         * Minimum rotational motor power applied when alignment error exceeds tolerance.
+         * Overcomes static drivetrain friction (stiction) so the robot can finish fine adjustments without stalling.
+         * Acceptable Values: 0.03 to 0.15 (Normalized Motor Power: 0.0 to 1.0). Default: 0.08.
+         */
+        public static double ALIGN_MIN_TURN = 0.1;
+
+        /**
+         * Maximum rotational motor power ceiling allowed during automated tag alignment.
+         * Caps turn speed for safety and driver control predictability.
+         * Acceptable Values: 0.20 to 0.80 (Normalized Motor Power: 0.0 to 1.0). Default: 0.40.
+         */
+        public static double ALIGN_MAX_TURN = 0.60;
+
+        /**
+         * Horizontal angle error tolerance deadband (in degrees).
+         * When absolute tag horizontal offset (|tx|) is within this angle, the robot considers itself aligned and stops turning.
+         * Acceptable Values: 0.5° to 3.0° (Degrees). Default: 1.5°.
+         */
+        public static double ALIGN_TOLERANCE_DEG = 1.0;
+
+        /**
+         * Inverts the Limelight horizontal offset (tx) reading direction.
+         * Set to true if the Limelight camera is mounted upside down or backward, ensuring positive turn commands rotate towards the target.
+         * Acceptable Values: true (inverted), false (normal). Default: false.
+         */
         public static boolean ALIGN_INVERT_TX = false;
 
         // =====================================================================
@@ -202,6 +348,13 @@ public class robertadev extends LinearOpMode {
         public static long TELEOP_OFF_MS = 250;
         public static long READY_ON_MS = 500;
         public static long READY_OFF_MS = 200;
+
+        /**
+         * Velocity error tolerance window in encoder ticks per second (TPS).
+         * When |actualVelocity - targetVelocity| <= SHOOTER_READY_TOLERANCE_TPS, the shooter is considered "Up to Speed",
+         * triggering driver gamepad rumble feedback and green status lights.
+         * Acceptable Values: 10.0 to 100.0 TPS. Default: 50.0 TPS.
+         */
         public static double SHOOTER_READY_TOLERANCE_TPS = 50.0;
 
         public static boolean PARK_WARNING_ENABLED = false;
@@ -254,9 +407,14 @@ public class robertadev extends LinearOpMode {
     // ---------- Tuneable Servo State ----------
     private double targetServoAngleDeg = 0.0;
     private double currentServoAngleDeg = 0.0;
-    private double currentServoVelocityDegPerSec = 0.0;
+    private double currentLeftServoAngleDeg = 0.0;
+    private double currentRightServoAngleDeg = 0.0;
+    private double currentLeftServoVelocityDegPerSec = 0.0;
+    private double currentRightServoVelocityDegPerSec = 0.0;
     private long lastServoUpdateMs = 0;
     private boolean servoStatePos1 = true;
+    private boolean prevGateStatePos1 = true;
+    private long gateStateChangeMs = 0L;
 
     // ---------- Tuneable Servo Timer State ----------
     private long servoPos2StartMs = 0;
@@ -582,7 +740,7 @@ public class robertadev extends LinearOpMode {
     }
 
     private boolean isTagAligned() {
-        return Config.ALIGN_ENABLED && gamepad1.a && alignStatus.equals("ALIGNED");
+        return Config.ALIGN_ENABLED && gamepad1.right_bumper && alignStatus.equals("ALIGNED");
     }
 
     private void updateInitIndicatorLight(long now) {
@@ -675,8 +833,13 @@ public class robertadev extends LinearOpMode {
 
         targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
         currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-        currentServoVelocityDegPerSec = 0.0;
+        currentLeftServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentRightServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentLeftServoVelocityDegPerSec = 0.0;
+        currentRightServoVelocityDegPerSec = 0.0;
         servoStatePos1 = true;
+        prevGateStatePos1 = true;
+        gateStateChangeMs = 0L;
         servoTimerActive = false;
         servoPos2StartMs = 0;
         lastServoUpdateMs = System.currentTimeMillis();
@@ -833,58 +996,119 @@ public class robertadev extends LinearOpMode {
 
         if (Config.SERVO_AUTO_TIMER_ENABLED && servoTimerActive && !servoStatePos1 && Config.SERVO_TIMER_HOLD_MS > 0) {
             if (now - servoPos2StartMs >= Config.SERVO_TIMER_HOLD_MS) {
+                prevGateStatePos1 = false;
                 servoStatePos1 = true;
+                gateStateChangeMs = now;
                 servoTimerActive = false;
                 servoPos2StartMs = 0;
             }
         }
 
-        targetServoAngleDeg = servoStatePos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+        // Calculate staggered timing offsets (in milliseconds)
+        double offsetMs = 0.0;
+        if (Config.GATE_STAGGER_ENABLED) {
+            // 50% = 0ms (in sync), 75% = +50ms (Right leads), 25% = -50ms (Left leads)
+            offsetMs = (Config.GATE_STAGGER_PERCENT - 50.0) * 2.0;
+        }
 
-        double distanceRemaining = Math.abs(targetServoAngleDeg - currentServoAngleDeg);
-        double dir = Math.signum(targetServoAngleDeg - currentServoAngleDeg);
+        double leftDelayMs = 0.0;
+        double rightDelayMs = 0.0;
+        if (offsetMs > 0.0) {
+            // Right leads; Left is delayed by offsetMs
+            leftDelayMs = offsetMs;
+        } else if (offsetMs < 0.0) {
+            // Left leads; Right is delayed by |offsetMs|
+            rightDelayMs = Math.abs(offsetMs);
+        }
 
-        if (distanceRemaining < 0.01) {
-            currentServoAngleDeg = targetServoAngleDeg;
-            currentServoVelocityDegPerSec = 0.0;
-        } else if (Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
-            currentServoAngleDeg = targetServoAngleDeg;
-            currentServoVelocityDegPerSec = 0.0;
+        // Determine target position for Left servo
+        boolean targetLeftPos1 = (now - gateStateChangeMs >= leftDelayMs) ? servoStatePos1 : prevGateStatePos1;
+        double targetLeftAngleDeg = targetLeftPos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+
+        // Determine target position for Right servo
+        boolean targetRightPos1 = (now - gateStateChangeMs >= rightDelayMs) ? servoStatePos1 : prevGateStatePos1;
+        double targetRightAngleDeg = targetRightPos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+
+        // Update Left Servo position towards targetLeftAngleDeg
+        double leftDistRemaining = Math.abs(targetLeftAngleDeg - currentLeftServoAngleDeg);
+        double leftDir = Math.signum(targetLeftAngleDeg - currentLeftServoAngleDeg);
+
+        if (leftDistRemaining < 0.01 || Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
+            currentLeftServoAngleDeg = targetLeftAngleDeg;
+            currentLeftServoVelocityDegPerSec = 0.0;
         } else {
             double maxSpeed = Config.SERVO_SPEED_DEG_PER_SEC;
-
-            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && distanceRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
-                double decelRamp = distanceRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
+            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && leftDistRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
+                double decelRamp = leftDistRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
                 maxSpeed = Math.max(10.0, maxSpeed * decelRamp);
             }
-
             if (Config.SERVO_RAMP_ACCEL_DEG_SEC2 > 0.0) {
                 double maxVelChange = Config.SERVO_RAMP_ACCEL_DEG_SEC2 * dtSec;
-                if (currentServoVelocityDegPerSec < maxSpeed) {
-                    currentServoVelocityDegPerSec = Math.min(maxSpeed, currentServoVelocityDegPerSec + maxVelChange);
+                if (currentLeftServoVelocityDegPerSec < maxSpeed) {
+                    currentLeftServoVelocityDegPerSec = Math.min(maxSpeed, currentLeftServoVelocityDegPerSec + maxVelChange);
                 } else {
-                    currentServoVelocityDegPerSec = Math.max(maxSpeed, currentServoVelocityDegPerSec - maxVelChange);
+                    currentLeftServoVelocityDegPerSec = Math.max(maxSpeed, currentLeftServoVelocityDegPerSec - maxVelChange);
                 }
             } else {
-                currentServoVelocityDegPerSec = maxSpeed;
+                currentLeftServoVelocityDegPerSec = maxSpeed;
             }
-
-            double angleStep = currentServoVelocityDegPerSec * dtSec;
-            if (angleStep >= distanceRemaining) {
-                currentServoAngleDeg = targetServoAngleDeg;
-                currentServoVelocityDegPerSec = 0.0;
+            double angleStep = currentLeftServoVelocityDegPerSec * dtSec;
+            if (angleStep >= leftDistRemaining) {
+                currentLeftServoAngleDeg = targetLeftAngleDeg;
+                currentLeftServoVelocityDegPerSec = 0.0;
             } else {
-                currentServoAngleDeg += dir * angleStep;
+                currentLeftServoAngleDeg += leftDir * angleStep;
             }
         }
 
-        double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
-        double normPos = (currentServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
-        normPos = clip(normPos, 0.0, 1.0);
-        if (Config.REVERSE_SERVO) normPos = 1.0 - normPos;
+        // Update Right Servo position towards targetRightAngleDeg
+        double rightDistRemaining = Math.abs(targetRightAngleDeg - currentRightServoAngleDeg);
+        double rightDir = Math.signum(targetRightAngleDeg - currentRightServoAngleDeg);
 
-        double leftNormPos = normPos;
-        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+        if (rightDistRemaining < 0.01 || Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
+            currentRightServoAngleDeg = targetRightAngleDeg;
+            currentRightServoVelocityDegPerSec = 0.0;
+        } else {
+            double maxSpeed = Config.SERVO_SPEED_DEG_PER_SEC;
+            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && rightDistRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
+                double decelRamp = rightDistRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
+                maxSpeed = Math.max(10.0, maxSpeed * decelRamp);
+            }
+            if (Config.SERVO_RAMP_ACCEL_DEG_SEC2 > 0.0) {
+                double maxVelChange = Config.SERVO_RAMP_ACCEL_DEG_SEC2 * dtSec;
+                if (currentRightServoVelocityDegPerSec < maxSpeed) {
+                    currentRightServoVelocityDegPerSec = Math.min(maxSpeed, currentRightServoVelocityDegPerSec + maxVelChange);
+                } else {
+                    currentRightServoVelocityDegPerSec = Math.max(maxSpeed, currentRightServoVelocityDegPerSec - maxVelChange);
+                }
+            } else {
+                currentRightServoVelocityDegPerSec = maxSpeed;
+            }
+            double angleStep = currentRightServoVelocityDegPerSec * dtSec;
+            if (angleStep >= rightDistRemaining) {
+                currentRightServoAngleDeg = targetRightAngleDeg;
+                currentRightServoVelocityDegPerSec = 0.0;
+            } else {
+                currentRightServoAngleDeg += rightDir * angleStep;
+            }
+        }
+
+        // Summary angle variables for backward compatibility & telemetry
+        targetServoAngleDeg = servoStatePos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+        currentServoAngleDeg = (currentLeftServoAngleDeg + currentRightServoAngleDeg) / 2.0;
+
+        // Calculate normalized positions
+        double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
+
+        double normLeftPos = (currentLeftServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+        normLeftPos = clip(normLeftPos, 0.0, 1.0);
+        if (Config.REVERSE_SERVO) normLeftPos = 1.0 - normLeftPos;
+        double leftNormPos = normLeftPos;
+
+        double normRightPos = (currentRightServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+        normRightPos = clip(normRightPos, 0.0, 1.0);
+        if (Config.REVERSE_SERVO) normRightPos = 1.0 - normRightPos;
+        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normRightPos) : normRightPos;
 
         if (gateLeft != null && Math.abs(leftNormPos - lastGateLeftPos) >= 0.0005) {
             gateLeft.setPosition(leftNormPos);
@@ -1051,7 +1275,9 @@ public class robertadev extends LinearOpMode {
         boolean pressedDpadRight = gamepad1.dpad_right && !previousDpadRight;
 
         if (pressedX) {
+            prevGateStatePos1 = servoStatePos1;
             servoStatePos1 = !servoStatePos1;
+            gateStateChangeMs = now;
             if (!servoStatePos1) {
                 servoPos2StartMs = now;
                 servoTimerActive = true;
@@ -1539,13 +1765,17 @@ public class robertadev extends LinearOpMode {
         if (shooter == null) return;
 
         double requestedVelocity = 0.0;
+        boolean shooterOverride = Config.SHOOTER_ENABLED && gamepad1.a;
         boolean shooterRequested = Config.SHOOTER_ENABLED
-                && gamepad1.right_trigger > Config.TRIGGER_THRESHOLD;
+                && (gamepad1.right_trigger > Config.TRIGGER_THRESHOLD || shooterOverride);
 
         if (!shooterRequested) {
             lastTagShooterVelocity = 0.0;
             lastShooterTagSeenMs = 0L;
             shooterTagState = "OFF";
+        } else if (shooterOverride) {
+            requestedVelocity = Math.max(0.0, Config.SHOOTER_MANUAL_VELOCITY);
+            shooterTagState = "MANUAL OVERRIDE (A)";
         } else if (!Config.SHOOTER_DISTANCE_CONTROL_ENABLED) {
             requestedVelocity = Math.max(0.0, Config.SHOOTER_MANUAL_VELOCITY);
             shooterTagState = "MANUAL VELOCITY";
@@ -1760,9 +1990,9 @@ public class robertadev extends LinearOpMode {
                 Config.REVERSE_Y_ENCODER ? "REVERSED" : "FORWARD");
 
         telemetry.addLine("--- CONTROLS ---");
-        telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter");
+        telemetry.addLine("[L2] Intake IN | [L1] Intake OUT | [R2] Shooter (Auto/Manual) | [Cross/A] Shooter Manual Override");
         telemetry.addLine("[Square/X] Toggle Alliance (Init) / Feeder Servo (TeleOp)");
-        telemetry.addLine("[Cross/A hold] Tag align (replaces right stick X)");
+        telemetry.addLine("[R1 hold] Tag align (replaces right stick X)");
         telemetry.addLine(Config.INTAKE_AGITATE_ENABLED
                 ? "[Circle/B hold] Intake agitate"
                 : "[Circle/B] Flower Position 3");
@@ -1773,8 +2003,8 @@ public class robertadev extends LinearOpMode {
     }
 
     private void updateFastTelemetry(double robotX, double robotY, double robotHeadingDeg, TagView tag) {
-        telemetry.addData("ALIGN DEBUG", "Cross=%s | enabled=%s | tag=%s | owner=%s",
-                gamepad1.a, Config.ALIGN_ENABLED, tag != null && tag.valid, currentDriveOwner);
+        telemetry.addData("ALIGN DEBUG", "R1=%s | enabled=%s | tag=%s | owner=%s",
+                gamepad1.right_bumper, Config.ALIGN_ENABLED, tag != null && tag.valid, currentDriveOwner);
         telemetry.addData("ALIGN STATUS", "%s | tx=%.2f | turn=%.3f",
                 alignStatus, tag != null && tag.valid ? tag.txDeg : 0.0, alignTurnCmd);
         telemetry.addData("Mode", assistStatus);
@@ -1819,10 +2049,14 @@ public class robertadev extends LinearOpMode {
                 Config.SHOOTER_PIDF_P, Config.SHOOTER_PIDF_I, Config.SHOOTER_PIDF_D, Config.SHOOTER_PIDF_F);
         telemetry.addData("Shooter Distance Mode", Config.SHOOTER_DISTANCE_CONTROL_ENABLED
                 ? "INTERPOLATED / CLAMPED" : String.format(Locale.US, "FIXED %.0f t/s", Config.SHOOTER_MANUAL_VELOCITY));
+        double currentOffsetMs = Config.GATE_STAGGER_ENABLED ? (Config.GATE_STAGGER_PERCENT - 50.0) * 2.0 : 0.0;
         telemetry.addData("Feeder Gates", (gateLeft != null || gateRight != null)
-                ? String.format(Locale.US, "%s | Target %.1f deg | Actual %.1f deg",
+                ? String.format(Locale.US, "%s | Stagger: %s (%.0f%% -> offset %.0fms) | L: %.1f deg | R: %.1f deg",
                 servoStatePos1 ? "POS 1" : "POS 2",
-                targetServoAngleDeg, currentServoAngleDeg)
+                Config.GATE_STAGGER_ENABLED ? "ENABLED" : "DISABLED",
+                Config.GATE_STAGGER_PERCENT,
+                currentOffsetMs,
+                currentLeftServoAngleDeg, currentRightServoAngleDeg)
                 : "None");
         telemetry.addData("Flower Servo", flowerServo != null
                 ? String.format(Locale.US, "%s | Preset %d | Target %.3f | Commanded %.3f | Speed %.3f/s",

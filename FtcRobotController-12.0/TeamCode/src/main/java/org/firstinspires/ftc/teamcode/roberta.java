@@ -140,6 +140,21 @@ public class roberta extends LinearOpMode {
         public static long SERVO_TIMER_HOLD_MS = 2500;
         public static boolean REVERSE_RIGHT_SERVO = true;     // Reverse right gate servo relative to left servo
 
+        /**
+         * Enable/disable staggered (timed delay) gate release timing between Left and Right servos.
+         */
+        public static boolean GATE_STAGGER_ENABLED = true;
+
+        /**
+         * Tunable percentage value for gate release timing stagger between Left and Right servos.
+         * 50.0% = Both servos actuate perfectly in sync (0 ms offset).
+         * 75.0% = Right servo actuates 50 ms ahead of Left servo.
+         * 25.0% = Left servo actuates 50 ms ahead of Right servo.
+         * Formula (ms): offset_ms = (GATE_STAGGER_PERCENT - 50.0) * 2.0
+         * Acceptable Values: 0.0% to 100.0%. Default: 50.0%.
+         */
+        public static double GATE_STAGGER_PERCENT = 50.0;
+
         // =====================================================================
         // 1B. FLOWER SERVO (THREE DRIVER-SELECTABLE PRESETS)
         // =====================================================================
@@ -358,9 +373,14 @@ public class roberta extends LinearOpMode {
     // ---------- Tuneable Servo State & Speed Ramping ----------
     private double targetServoAngleDeg = 0.0;
     private double currentServoAngleDeg = 0.0;
-    private double currentServoVelocityDegPerSec = 0.0;
+    private double currentLeftServoAngleDeg = 0.0;
+    private double currentRightServoAngleDeg = 0.0;
+    private double currentLeftServoVelocityDegPerSec = 0.0;
+    private double currentRightServoVelocityDegPerSec = 0.0;
     private long lastServoUpdateMs = 0;
     private boolean servoStatePos1 = true;
+    private boolean prevGateStatePos1 = true;
+    private long gateStateChangeMs = 0L;
 
     // ---------- Tuneable Servo Timer State ----------
     private long servoPos2StartMs = 0;
@@ -846,8 +866,13 @@ public class roberta extends LinearOpMode {
 
         targetServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
         currentServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
-        currentServoVelocityDegPerSec = 0.0;
+        currentLeftServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentRightServoAngleDeg = Config.SERVO_ANGLE_POS1_DEG;
+        currentLeftServoVelocityDegPerSec = 0.0;
+        currentRightServoVelocityDegPerSec = 0.0;
         servoStatePos1 = true;
+        prevGateStatePos1 = true;
+        gateStateChangeMs = 0L;
         servoTimerActive = false;
         servoPos2StartMs = 0;
         lastServoUpdateMs = System.currentTimeMillis();
@@ -1021,65 +1046,120 @@ public class roberta extends LinearOpMode {
         // Auto-return timer check when servo is holding Position 2
         if (Config.SERVO_AUTO_TIMER_ENABLED && servoTimerActive && !servoStatePos1 && Config.SERVO_TIMER_HOLD_MS > 0) {
             if (now - servoPos2StartMs >= Config.SERVO_TIMER_HOLD_MS) {
+                prevGateStatePos1 = false;
                 servoStatePos1 = true;
+                gateStateChangeMs = now;
                 servoTimerActive = false;
                 servoPos2StartMs = 0;
             }
         }
 
-        targetServoAngleDeg = servoStatePos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+        // Calculate staggered timing offsets (in milliseconds)
+        double offsetMs = 0.0;
+        if (Config.GATE_STAGGER_ENABLED) {
+            // 50% = 0ms (in sync), 75% = +50ms (Right leads), 25% = -50ms (Left leads)
+            offsetMs = (Config.GATE_STAGGER_PERCENT - 50.0) * 2.0;
+        }
 
-        double distanceRemaining = Math.abs(targetServoAngleDeg - currentServoAngleDeg);
-        double dir = Math.signum(targetServoAngleDeg - currentServoAngleDeg);
+        double leftDelayMs = 0.0;
+        double rightDelayMs = 0.0;
+        if (offsetMs > 0.0) {
+            // Right leads; Left is delayed by offsetMs
+            leftDelayMs = offsetMs;
+        } else if (offsetMs < 0.0) {
+            // Left leads; Right is delayed by |offsetMs|
+            rightDelayMs = Math.abs(offsetMs);
+        }
 
-        if (distanceRemaining < 0.01) {
-            currentServoAngleDeg = targetServoAngleDeg;
-            currentServoVelocityDegPerSec = 0.0;
-        } else if (Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
-            // Instant hardware max speed
-            currentServoAngleDeg = targetServoAngleDeg;
-            currentServoVelocityDegPerSec = 0.0;
+        // Determine target position for Left servo
+        boolean targetLeftPos1 = (now - gateStateChangeMs >= leftDelayMs) ? servoStatePos1 : prevGateStatePos1;
+        double targetLeftAngleDeg = targetLeftPos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+
+        // Determine target position for Right servo
+        boolean targetRightPos1 = (now - gateStateChangeMs >= rightDelayMs) ? servoStatePos1 : prevGateStatePos1;
+        double targetRightAngleDeg = targetRightPos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+
+        // Update Left Servo position towards targetLeftAngleDeg
+        double leftDistRemaining = Math.abs(targetLeftAngleDeg - currentLeftServoAngleDeg);
+        double leftDir = Math.signum(targetLeftAngleDeg - currentLeftServoAngleDeg);
+
+        if (leftDistRemaining < 0.01 || Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
+            currentLeftServoAngleDeg = targetLeftAngleDeg;
+            currentLeftServoVelocityDegPerSec = 0.0;
         } else {
             double maxSpeed = Config.SERVO_SPEED_DEG_PER_SEC;
-
-            // Deceleration ramp: smooth slowdown as servo approaches target angle
-            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && distanceRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
-                double decelRamp = distanceRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
+            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && leftDistRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
+                double decelRamp = leftDistRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
                 maxSpeed = Math.max(10.0, maxSpeed * decelRamp);
             }
-
-            // Acceleration ramp: limit velocity change by acceleration limit
             if (Config.SERVO_RAMP_ACCEL_DEG_SEC2 > 0.0) {
                 double maxVelChange = Config.SERVO_RAMP_ACCEL_DEG_SEC2 * dtSec;
-                if (currentServoVelocityDegPerSec < maxSpeed) {
-                    currentServoVelocityDegPerSec = Math.min(maxSpeed, currentServoVelocityDegPerSec + maxVelChange);
+                if (currentLeftServoVelocityDegPerSec < maxSpeed) {
+                    currentLeftServoVelocityDegPerSec = Math.min(maxSpeed, currentLeftServoVelocityDegPerSec + maxVelChange);
                 } else {
-                    currentServoVelocityDegPerSec = Math.max(maxSpeed, currentServoVelocityDegPerSec - maxVelChange);
+                    currentLeftServoVelocityDegPerSec = Math.max(maxSpeed, currentLeftServoVelocityDegPerSec - maxVelChange);
                 }
             } else {
-                currentServoVelocityDegPerSec = maxSpeed;
+                currentLeftServoVelocityDegPerSec = maxSpeed;
             }
-
-            double angleStep = currentServoVelocityDegPerSec * dtSec;
-            if (angleStep >= distanceRemaining) {
-                currentServoAngleDeg = targetServoAngleDeg;
-                currentServoVelocityDegPerSec = 0.0;
+            double angleStep = currentLeftServoVelocityDegPerSec * dtSec;
+            if (angleStep >= leftDistRemaining) {
+                currentLeftServoAngleDeg = targetLeftAngleDeg;
+                currentLeftServoVelocityDegPerSec = 0.0;
             } else {
-                currentServoAngleDeg += dir * angleStep;
+                currentLeftServoAngleDeg += leftDir * angleStep;
             }
         }
 
-        double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
-        double normPos = (currentServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
-        normPos = clip(normPos, 0.0, 1.0);
-        if (Config.REVERSE_SERVO) {
-            normPos = 1.0 - normPos;
+        // Update Right Servo position towards targetRightAngleDeg
+        double rightDistRemaining = Math.abs(targetRightAngleDeg - currentRightServoAngleDeg);
+        double rightDir = Math.signum(targetRightAngleDeg - currentRightServoAngleDeg);
+
+        if (rightDistRemaining < 0.01 || Config.SERVO_SPEED_DEG_PER_SEC <= 0.0 || Config.SERVO_SPEED_DEG_PER_SEC >= 720.0) {
+            currentRightServoAngleDeg = targetRightAngleDeg;
+            currentRightServoVelocityDegPerSec = 0.0;
+        } else {
+            double maxSpeed = Config.SERVO_SPEED_DEG_PER_SEC;
+            if (Config.SERVO_RAMP_DECEL_DISTANCE_DEG > 0.0 && rightDistRemaining < Config.SERVO_RAMP_DECEL_DISTANCE_DEG) {
+                double decelRamp = rightDistRemaining / Config.SERVO_RAMP_DECEL_DISTANCE_DEG;
+                maxSpeed = Math.max(10.0, maxSpeed * decelRamp);
+            }
+            if (Config.SERVO_RAMP_ACCEL_DEG_SEC2 > 0.0) {
+                double maxVelChange = Config.SERVO_RAMP_ACCEL_DEG_SEC2 * dtSec;
+                if (currentRightServoVelocityDegPerSec < maxSpeed) {
+                    currentRightServoVelocityDegPerSec = Math.min(maxSpeed, currentRightServoVelocityDegPerSec + maxVelChange);
+                } else {
+                    currentRightServoVelocityDegPerSec = Math.max(maxSpeed, currentRightServoVelocityDegPerSec - maxVelChange);
+                }
+            } else {
+                currentRightServoVelocityDegPerSec = maxSpeed;
+            }
+            double angleStep = currentRightServoVelocityDegPerSec * dtSec;
+            if (angleStep >= rightDistRemaining) {
+                currentRightServoAngleDeg = targetRightAngleDeg;
+                currentRightServoVelocityDegPerSec = 0.0;
+            } else {
+                currentRightServoAngleDeg += rightDir * angleStep;
+            }
         }
 
-        double leftNormPos = normPos;
-        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normPos) : normPos;
+        // Summary angle variables for backward compatibility & telemetry
+        targetServoAngleDeg = servoStatePos1 ? Config.SERVO_ANGLE_POS1_DEG : Config.SERVO_ANGLE_POS2_DEG;
+        currentServoAngleDeg = (currentLeftServoAngleDeg + currentRightServoAngleDeg) / 2.0;
 
-        // Caching: Only call hardware setPosition if position changed to save bus traffic & power
+        // Calculate normalized positions
+        double range = Math.max(0.001, Config.SERVO_ANGLE_MAX_DEG - Config.SERVO_ANGLE_MIN_DEG);
+
+        double normLeftPos = (currentLeftServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+        normLeftPos = clip(normLeftPos, 0.0, 1.0);
+        if (Config.REVERSE_SERVO) normLeftPos = 1.0 - normLeftPos;
+        double leftNormPos = normLeftPos;
+
+        double normRightPos = (currentRightServoAngleDeg - Config.SERVO_ANGLE_MIN_DEG) / range;
+        normRightPos = clip(normRightPos, 0.0, 1.0);
+        if (Config.REVERSE_SERVO) normRightPos = 1.0 - normRightPos;
+        double rightNormPos = Config.REVERSE_RIGHT_SERVO ? (1.0 - normRightPos) : normRightPos;
+
         if (gateLeft != null && Math.abs(leftNormPos - lastGateLeftPos) >= 0.0005) {
             gateLeft.setPosition(leftNormPos);
             lastGateLeftPos = leftNormPos;
@@ -1259,7 +1339,9 @@ public class roberta extends LinearOpMode {
 
         if (pressedX) {
             // X remains the feeder servo's dedicated two-position toggle.
+            prevGateStatePos1 = servoStatePos1;
             servoStatePos1 = !servoStatePos1;
+            gateStateChangeMs = now;
             if (!servoStatePos1) {
                 servoPos2StartMs = now;
                 servoTimerActive = true;
@@ -2102,11 +2184,15 @@ public class roberta extends LinearOpMode {
         telemetry.addData("Shooter Up To Speed", isShooterUpToSpeed() ? "YES" : "NO");
         telemetry.addData("Shooter Distance Mode", Config.SHOOTER_DISTANCE_CONTROL_ENABLED
                 ? "INTERPOLATED / CLAMPED" : String.format(Locale.US, "FIXED %.0f t/s", Config.SHOOTER_MANUAL_VELOCITY));
+        double currentOffsetMs = Config.GATE_STAGGER_ENABLED ? (Config.GATE_STAGGER_PERCENT - 50.0) * 2.0 : 0.0;
         telemetry.addData("Feeder Gates", (gateLeft != null || gateRight != null)
-                ? String.format(Locale.US, "%s %s| Target %.1f deg | Actual %.1f deg",
+                ? String.format(Locale.US, "%s %s| Stagger: %s (%.0f%% -> offset %.0fms) | L: %.1f deg | R: %.1f deg",
                 servoStatePos1 ? "POS 1" : "POS 2",
                 (timerRemainingMs > 0 ? String.format(Locale.US, "(Timer: %.1fs) ", timerRemainingMs / 1000.0) : ""),
-                targetServoAngleDeg, currentServoAngleDeg)
+                Config.GATE_STAGGER_ENABLED ? "ENABLED" : "DISABLED",
+                Config.GATE_STAGGER_PERCENT,
+                currentOffsetMs,
+                currentLeftServoAngleDeg, currentRightServoAngleDeg)
                 : "None");
         telemetry.addData("Flower Servo", flowerServo != null
                 ? String.format(Locale.US, "%s | Preset %d | Target %.3f | Commanded %.3f | Speed %.3f/s",
